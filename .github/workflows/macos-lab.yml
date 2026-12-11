@@ -7,6 +7,10 @@ on:
         description: UniXNU core branch or commit
         type: string
         default: main
+      core_repository:
+        description: UniXNU core repository (owner/name)
+        type: string
+        default: UniXNU/UniXNU
       root_storage:
         description: Build the userdata root image
         type: boolean
@@ -53,7 +57,7 @@ jobs:
       - name: Check out core sources
         uses: actions/checkout@v4
         with:
-          repository: UniXNU/UniXNU
+          repository: ${{ inputs.core_repository }}
           ref: ${{ inputs.core_ref }}
           path: UniXNU
           submodules: recursive
