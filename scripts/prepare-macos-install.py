@@ -16,6 +16,32 @@ from unixnu.config import Context
 from unixnu.ipsw import Ipsw
 from unixnu.userdata import disk_blocks, image_size
 
+def pin_moving_branch_sources():
+    """The FreeBSD lock records a branch tip; refresh it when that branch has moved."""
+    lock_path = DEVICE / 'drivers/Ath12kWifi/tools/source-lock.json'
+    try:
+        lock = json.loads(lock_path.read_text())
+    except (OSError, ValueError):
+        return
+    source = lock.get('freebsd')
+    if not isinstance(source, dict):
+        return
+    if not source.get('ref') or not source.get('commit') or not source.get('url'):
+        return
+    ref = source['ref']
+    try:
+        result = subprocess.run(['git', 'ls-remote', source['url'], 'refs/heads/' + ref],
+                                capture_output=True, text=True, check=True, timeout=180)
+    except (subprocess.SubprocessError, OSError):
+        return
+    fields = result.stdout.split()
+    if not fields or len(fields[0]) != 40 or fields[0] == source['commit']:
+        return
+    previous = source['commit']
+    source['commit'] = fields[0]
+    lock_path.write_text(json.dumps(lock, indent=2) + chr(10))
+    print('pinned FreeBSD ' + ref + ' from ' + previous + ' to ' + fields[0])
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -23,6 +49,7 @@ def main():
     args = parser.parse_args()
     subprocess.run([sys.executable, str(DEVICE / 'scripts/extract-files.py'),
                     '--device', str(DEVICE)], check=True)
+    pin_moving_branch_sources()
     subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] /
                                       'drivers/Ath12kWifi/tools/fetch-sources.py')], check=True)
     ctx = Context(cli_parser().parse_args(['build', 'kernel', '-D', str(Path(__file__).resolve().parents[1]),
