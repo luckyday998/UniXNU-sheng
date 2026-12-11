@@ -112,6 +112,8 @@ jobs:
           stamp.parent.mkdir(parents=True, exist_ok=True)
           stamp.write_text(signature + '\n')
           PYTHON
+      - name: Patch DarwinBoot hand-off diagnostics
+        run: python3 device/.github/darwinboot-diag.py UniXNU
       - name: Install build tools
         run: |
           brew install dtc llvm lld llvm@22 lld@22 cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup unifdef openssl@3 zstd blacktop/tap/ipsw
