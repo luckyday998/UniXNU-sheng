@@ -1,0 +1,60 @@
+name: sheng stock dtb extract
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dtb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Download stock firmware
+        run: python3 scripts/download-sheng-firmware.py --connections 48
+      - name: Extract porting inputs
+        run: python3 scripts/extract-sheng-firmware.py
+      - name: List inputs
+        run: ls -l .cache/firmware/sheng/porting-inputs
+      - name: Split FDT blocks
+        run: |
+          python3 - <<'PY'
+          import struct, json, pathlib
+          src = pathlib.Path('.cache/firmware/sheng/porting-inputs')
+          out = pathlib.Path('dtbs'); out.mkdir(exist_ok=True)
+          manifest = []
+          for img in sorted(src.glob('*')):
+              if not img.is_file():
+                  continue
+              blob = img.read_bytes()
+              i = 0; n = 0
+              while True:
+                  i = blob.find(b'\xd0\x0d\xfe\xed', i)
+                  if i < 0:
+                      break
+                  total = struct.unpack_from('>I', blob, i + 4)[0]
+                  if 0 < total <= len(blob) - i:
+                      part = blob[i:i + total]
+                      name = img.name + '-%02d-off%d.dtb' % (n, i)
+                      (out / name).write_bytes(part)
+                      manifest.append({'file': name, 'source': img.name, 'offset': i, 'bytes': total})
+                      n += 1
+                      i += total
+                  else:
+                      i += 4
+              print(img.name, len(blob), 'fdt blocks:', n)
+          (out / 'manifest.json').write_text(json.dumps(manifest, indent=2))
+          print('total blocks', len(manifest))
+          PY
+      - name: List dtbs
+        run: ls -l dtbs | head -80
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sheng-stock-dtbs
+          path: dtbs/
+          retention-days: 3
