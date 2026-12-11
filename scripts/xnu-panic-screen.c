@@ -70,7 +70,7 @@ static void put (struct ctx *g, u8 c)
     g->x += 4 * cell;
     return;
   }
-  if (c < 32 || c > 126) {
+  if (c < 32 || c > 122) {
     return;
   }
   if (g->x + cell > g->w) {
@@ -313,4 +313,5 @@ __attribute__((naked, noreturn, section(".text.a_common"))) void panic_screen_co
 }
 
 #include "Font.h"
-__attribute__((section(".text.z_font"))) const u64 gFont[] = GLYPH_FONT;
+#pragma clang diagnostic ignored "-Wexcess-initializers"
+__attribute__((section(".text.z_font"))) const u64 gFont[91] = GLYPH_FONT;
