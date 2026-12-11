@@ -11,6 +11,14 @@ on:
         description: UniXNU core repository (owner/name)
         type: string
         default: UniXNU/UniXNU
+      uefi_repository:
+        description: UEFI firmware repository (owner/name)
+        type: string
+        default: UniXNU/uefi-sheng
+      uefi_ref:
+        description: UEFI firmware branch or commit
+        type: string
+        default: e0dcc1144a02979a356271fa620bddb945475460
       root_storage:
         description: Build the userdata root image
         type: boolean
@@ -64,8 +72,8 @@ jobs:
       - name: Check out firmware sources
         uses: actions/checkout@v4
         with:
-          repository: UniXNU/uefi-sheng
-          ref: 4e782bdcb040f3e5b1754b7f11f28a75e1a98871
+          repository: ${{ inputs.uefi_repository }}
+          ref: ${{ inputs.uefi_ref }}
           path: uefi-sheng
           submodules: false
       - uses: actions/setup-python@v5
