@@ -49,9 +49,9 @@ CAVE_SIZE = 0x60
 CAVES = {1: 0xFFFFFFF00B9D0500, 2: 0xFFFFFFF00B9D0560, 3: 0xFFFFFFF00B9D05C0, 4: 0xFFFFFFF00B9D0620}
 TIMEBASE = 19200000
 
-# 24x24 px status square in the bottom-right corner (12px gap, 24px edge margin):
-# slot 0 (DarwinBoot green) at x=width-120, slot 1 (blue) at x=width-84, slot 2 (magenta) at x=width-48, y=height-48.
-# Fits in 22 insns (stage 1 = 92 B, stage 2 = 96 B == CAVE_SIZE) and clobbers only x1-x4, w6.
+# 128x128 px status blocks stacked in the bottom-right corner (9px edge margin):
+# stage 1 (blue) occupies y=height-136..height-9, stage 2 (magenta) y=height-272..height-145, x=width-136..width-9.
+# Same 22 insns (stage 1 = 92 B, stage 2 = 96 B == CAVE_SIZE) and clobbers only x1-x4, w6.
 PAINT = """
   ldr x1, [{args}, #0x28]
   cbz x1, 2f
@@ -60,15 +60,15 @@ PAINT = """
   ldr x4, [{args}, #0x48]
   subs x3, x3, #{xoff}
   b.lo 2f
-  subs x4, x4, #48
+  subs x4, x4, #{yoff}
   b.lo 2f
   madd x1, x4, x2, x1
   add x1, x1, x3, lsl #2
   movz w6, #{lo}
   movk w6, #{hi}, lsl #16
-  mov x4, #24
+  mov x4, #128
 1:
-  mov x3, #96
+  mov x3, #512
 3:
   subs x3, x3, #4
   str w6, [x1, x3]
@@ -81,8 +81,8 @@ PAINT = """
 """
 
 SOURCES = {
-    1: ".text\n.global _start\n_start:\n" + PAINT.format(args='x0', xoff=84, lo='0x00FF', hi='0xFF00') + "  b target\n",
-    2: ".text\n.global _start\n_start:\n" + PAINT.format(args='x20', xoff=48, lo='0x00FF', hi='0xFFFF')
+    1: ".text\n.global _start\n_start:\n" + PAINT.format(args='x0', xoff=136, yoff=136, lo='0x00FF', hi='0xFF00') + "  b target\n",
+    2: ".text\n.global _start\n_start:\n" + PAINT.format(args='x20', xoff=136, yoff=272, lo='0x00FF', hi='0xFFFF')
        + "  msr SCTLR_EL1, x0\n  b target\n",
     3: """.text
 .global _start
