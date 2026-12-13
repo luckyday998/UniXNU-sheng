@@ -130,6 +130,20 @@ int boot_reset_mark_bootloader(char *text, unsigned cap) {
   return rc ? 10 + rc : 0;
 }
 
+// Writes "normal" (0) into the reboot-reason cell and verifies it. Firmware and the bootloader leave the cell at whatever the last reset
+// requested; a stale "bootloader" value (2) sends the next power-on into fastboot instead of the boot menu, so early boot clears it.
+int boot_reset_mark_normal(char *text, unsigned cap) {
+  struct reset_maps m;
+  uint8_t before = 0xff, after = 0xff;
+  int rc = open_maps(&m, 1);
+  if (rc) {snprintf(text, cap, "normal refused: open=%d find=%d", rc, m.find); unmap_all(&m); return rc;}
+  if (m.f.owner != m.a.ee) {snprintf(text, cap, "normal refused: apid %d is owned by EE %d", m.f.apid, m.f.owner); unmap_all(&m); return 5;}
+  rc = br_set_reason(m.obs, m.chn, &m.a, m.f.apid, BR_REBOOT_NORMAL, &before, &after);
+  snprintf(text, cap, "normal: cell %02x -> %02x rc=%d", before, after, rc);
+  unmap_all(&m);
+  return rc ? 10 + rc : 0;
+}
+
 // Gunyah accepts watchdog timeouts up to 32000 ms. Firmware hands over an armed 30000 ms timer;
 // this kernel pings it every 10 s until the unattended deadline. A zero deadline keeps it running.
 _Static_assert(BR_WDT_TIMEOUT_MS <= 32000, "Gunyah watchdog timeout exceeds the hypervisor limit");
