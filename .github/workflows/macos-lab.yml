@@ -116,6 +116,8 @@ jobs:
         run: python3 device/.github/gpu-family.py UniXNU
       - name: Remove boot-time probe colour markers
         run: python3 device/.github/strip-probes.py device
+      - name: Publish USB role state for diagnostics
+        run: python3 device/.github/usb-diag.py device
       - name: Install build tools
         run: |
           brew install dtc llvm lld llvm@22 lld@22 cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup unifdef openssl@3 zstd blacktop/tap/ipsw
