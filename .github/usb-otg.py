@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # The connector has to power the device it hosts: the charger firmware owns the 5 V boost, so ask it for the source settings
 # (port enable, switch, boost current, boost) through the battery manager's USB_SET opcode, and turn them back off when the port
-# stops hosting. The requests ride the existing battery request pump, one write at a time.
+# stops hosting. The requests ride the existing battery request pump, one write at a time, and the state it settled on is published
+# on the battery node so the boost can be seen from IORegistry.
 import base64
 import pathlib
 import sys
@@ -37,6 +38,9 @@ EDITS = [
     ('b',
      'ICAgIHZvaWQgcHVtcCgpIHsKICAgICAgICBpZiAoIXdhc1VwKSByZXR1cm47CiAgICAgICAgaWYgKGF1dGgucGVuZGluZyB8fCBibS5pbl9mbGlnaHQgfHwgYm0ubGltaXRfaW5fZmxpZ2h0IHx8IGJtLmtleWJvYXJkX2luX2ZsaWdodCA+PSAwKSByZXR1cm47Cg==',
      'ICAgIHZvaWQgcHVtcCgpIHsKICAgICAgICBpZiAoIXdhc1VwKSByZXR1cm47CiAgICAgICAgLy8gVGhlIGNvbm5lY3RvcidzIDUgViBib29zdCBmb2xsb3dzIHRoZSBwb3J0J3MgZGF0YSByb2xlOiBvbiB3aGlsZSB0aGUgb3RoZXIgZW5kIGlzIGEgZGV2aWNlIHdlIGFyZSBob3N0aW5nLCBvZmYgd2hlbgogICAgICAgIC8vIG5vdGhpbmcgaXMgYXR0YWNoZWQgb3IgdGhlIG90aGVyIGVuZCBpcyB0aGUgaG9zdC4gVGhlIGZpcm13YXJlIGRyaXZlcyB0aGUgYm9vc3Q7IHRoaXMgb25seSBhc2tzIGZvciBpdC4KICAgICAgICBzaGVuZ19iYXR0bWdyX290ZygmYm0sIHFjb21fdWNzaV9kYXRhX2hvc3QgJiYgcWNvbV91Y3NpX2RhdGFfaG9zdCgpID4gMCk7CiAgICAgICAgaWYgKGF1dGgucGVuZGluZyB8fCBibS5pbl9mbGlnaHQgfHwgYm0ubGltaXRfaW5fZmxpZ2h0IHx8IGJtLmtleWJvYXJkX2luX2ZsaWdodCA+PSAwIHx8IGJtLm90Z19pbl9mbGlnaHQgPj0gMCkgcmV0dXJuOwo='),
+    ('b',
+     'ICAgICAgICBudW1iZXIoIkluc3RhbnRBbXBlcmFnZSIsIHMuY3VycmVudF9tYSk7Cg==',
+     'ICAgICAgICBudW1iZXIoIkluc3RhbnRBbXBlcmFnZSIsIHMuY3VycmVudF9tYSk7CiAgICAgICAgLy8gVGhlIGNvbm5lY3RvciBib29zdCByZXF1ZXN0LCBhcyB0aGUgcG9ydCByb2xlIGRyaXZlcyBpdDogLTEgbm90aGluZyBhc2tlZCBmb3IgeWV0LCAwIG9mZiwgMSBvbi4KICAgICAgICBudW1iZXIoIlVTQk9UR1dhbnRlZCIsIGJtLm90Z193YW50ZWQpOwogICAgICAgIG51bWJlcigiVVNCT1RHQWNrZWQiLCBibS5vdGdfYWNrZWQpOwogICAgICAgIG51bWJlcigiVVNCT1RHU3RlcCIsIGJtLm90Z19zdGVwKTsKICAgICAgICBudW1iZXIoIlVTQk9UR1RyaWVzIiwgYm0ub3RnX3RyaWVzKTsKICAgICAgICBudW1iZXIoIlVTQk9UR1NldHMiLCBibS5vdGdfc2V0cyk7CiAgICAgICAgbnVtYmVyKCJVU0JPVEdSZXN1bHQiLCBibS5vdGdfcmVzdWx0KTsK'),
 ]
 
 
