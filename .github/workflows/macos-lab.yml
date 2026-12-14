@@ -124,6 +124,8 @@ jobs:
         run: python3 device/.github/usb-ring.py device
       - name: Take over and count the host interrupt
         run: python3 device/.github/usb-hostfix.py device
+      - name: Power the connector while the port hosts a device
+        run: python3 device/.github/usb-otg.py device
       - name: Fix MTLFunctionConstant required getter
         run: python3 device/.github/weather-selector.py UniXNU
       - name: Install build tools
