@@ -1,85 +1,39 @@
 #!/usr/bin/env python3
-"""usb-ring: publish the xHCI event ring contents and runtime registers for ioreg (diagnostic build only).
+"""usb-ring: publish the xHCI event ring, its completion codes and the DWC3 link state for ioreg.
 Run after usb-diag.py. Usage: usb-ring.py <device checkout root>"""
-import sys
+import base64, sys
 
 ROOT = sys.argv[1] if len(sys.argv) > 1 else 'device'
 PATH = ROOT + '/drivers/QcomDwc3/QcomDwc3.cpp'
 
-RING_DECL = r'''// usb=5: what the xHCI event ring holds. A control transfer the device never answered leaves no trace in the logs, so the
-// TRBs the controller wrote are the only record of which stage (setup, data, status) the failure happened in.
-static uint32_t gRingInfo[6];
-static uint32_t gTrb[8][2];
-static const char *const kTrbTypeKeys[8] = {"usb-trb0", "usb-trb1", "usb-trb2", "usb-trb3", "usb-trb4", "usb-trb5", "usb-trb6", "usb-trb7"};
-static const char *const kTrbDataKeys[8] = {"usb-trb0d", "usb-trb1d", "usb-trb2d", "usb-trb3d", "usb-trb4d", "usb-trb5d", "usb-trb6d", "usb-trb7d"};
-static const char *const kRingKeys[6] = {"usb-ring-erstsz", "usb-ring-base", "usb-ring-erdp", "usb-ring-crcr", "usb-ring-dcbaap", "usb-ring-config"};
-'''
-PUBLISH = r'''    usbSet("usb-last-device", (unsigned long long)native_usb_stats[53], 32);
-    for (unsigned i = 0; i < 6; ++i) usbSet(kRingKeys[i], (unsigned long long)gRingInfo[i], 32);
-    for (unsigned i = 0; i < 8; ++i) {
-        usbSet(kTrbTypeKeys[i], (unsigned long long)gTrb[i][0], 32);
-        usbSet(kTrbDataKeys[i], (unsigned long long)gTrb[i][1], 32);
-    }'''
-RING_FN = r'''// The event ring the system's xHCI driver left behind: the runtime register set holds the segment table address and size,
-// the first segment table entry holds the ring itself, and the ring holds the last TRBs written before the dequeue pointer.
-static Region gXhciRt, gEvSeg, gEvRing;
-static uint64_t gEvSegPa = 0, gEvRingPa = 0;
-static void hostRing() {
-    if (!gXhciRegs.va) return;
-    if (!gXhciRt.va && !mapRegion(gXhciRt, kCore, 0x4000)) return;
-    const volatile uint32_t *cap = gXhciRt.va;
-    if (!cap[0]) return;
-    const volatile uint32_t *op = cap + (cap[0] & 0xffu) / 4;
-    const uint32_t rtsoff = cap[0x18 / 4] & ~0x1fu;
-    if (rtsoff < 0x20 || rtsoff > 0x3e00) return;
-    gRingInfo[3] = op[0x18 / 4]; gRingInfo[4] = op[0x30 / 4]; gRingInfo[5] = op[0x38 / 4];
-    const volatile uint32_t *rt = reinterpret_cast<const volatile uint32_t *>(reinterpret_cast<const volatile uint8_t *>(cap) + rtsoff);
-    gRingInfo[0] = rt[0x28 / 4];
-    if (!(gRingInfo[0] & 0xffffu)) return;
-    const uint64_t segPa = ((uint64_t)rt[0x34 / 4] << 32) | (rt[0x30 / 4] & ~0x3fu);
-    const uint64_t erdp = ((uint64_t)rt[0x3c / 4] << 32) | (rt[0x38 / 4] & ~0xfu);
-    gRingInfo[2] = (uint32_t)erdp;
-    if (!segPa) return;
-    if (segPa != gEvSegPa) {
-        if (gEvSeg.map) {gEvSeg.map->release(); gEvSeg.map = nullptr; gEvSeg.va = nullptr;}
-        if (!mapRegion(gEvSeg, segPa, 0x1000)) {gEvSegPa = 0; return;}
-        gEvSegPa = segPa;
-    }
-    const volatile uint32_t *seg = gEvSeg.va;
-    if (!seg) return;
-    const uint64_t ringPa = ((uint64_t)seg[1] << 32) | (seg[0] & ~0x3fu);
-    const uint32_t entries = seg[2];
-    gRingInfo[1] = (uint32_t)ringPa;
-    if (!ringPa || entries < 8 || entries > 4096) return;
-    if (ringPa != gEvRingPa) {
-        if (gEvRing.map) {gEvRing.map->release(); gEvRing.map = nullptr; gEvRing.va = nullptr;}
-        if (!mapRegion(gEvRing, ringPa, (uint64_t)entries * 16)) {gEvRingPa = 0; return;}
-        gEvRingPa = ringPa;
-    }
-    if (!gEvRing.va) return;
-    const uint64_t index = ((erdp > ringPa ? erdp - ringPa : 0) / 16) & (entries - 1);
-    for (unsigned i = 0; i < 8; ++i) {
-        const uint64_t j = (index + entries - 1 - i) & (entries - 1);
-        const volatile uint32_t *trb = reinterpret_cast<const volatile uint32_t *>(reinterpret_cast<const volatile uint8_t *>(gEvRing.va) + j * 16);
-        gTrb[i][0] = trb[3]; gTrb[i][1] = trb[2];
-    }
-}'''
+def blob(text):
+    return text
+
+DECL = "Ly8gdXNiPTU6IHdoYXQgdGhlIHhIQ0kgZXZlbnQgcmluZyBob2xkcy4gQSBjb250cm9sIHRyYW5zZmVyIHRoZSBkZXZpY2UgbmV2ZXIgYW5zd2VyZWQgbGVhdmVzIG5vIHRyYWNlIGluIHRoZSBsb2dzLCBzbyB0aGUKLy8gVFJCcyB0aGUgY29udHJvbGxlciB3cm90ZSBhcmUgdGhlIG9ubHkgcmVjb3JkIG9mIHdoaWNoIHN0YWdlIChzZXR1cCwgZGF0YSwgc3RhdHVzKSB0aGUgZmFpbHVyZSBoYXBwZW5lZCBpbi4gVGhlIHJvbGUKLy8gdGhyZWFkIHNhbXBsZXMgdGhlIHJpbmcgZXZlcnkgMTAgbXMgYW5kIGtlZXBzIGEgY29tcGxldGlvbiBjb2RlIGhpc3RvZ3JhbSBwbHVzIHRoZSBsYXN0IGV2ZW50cyBpdCBjYXVnaHQuCnN0YXRpYyB1aW50MzJfdCBnUmluZ0luZm9bNl07CnN0YXRpYyB1aW50MzJfdCBnQ29yZUluZm9bNl07CnN0YXRpYyB1aW50MzJfdCBnRXZDb2RlWzE2XTsKc3RhdGljIHVpbnQzMl90IGdFdlRvdGFsOwpzdGF0aWMgdWludDMyX3QgZ0V2TGFzdFs4XSwgZ0V2TGFzdFBbOF07CnN0YXRpYyBjb25zdCBjaGFyICpjb25zdCBrUmluZ0tleXNbNl0gPSB7InVzYi1yaW5nLWVyc3RzeiIsICJ1c2ItcmluZy1iYXNlIiwgInVzYi1yaW5nLWVyZHAiLCAidXNiLXJpbmctY3JjciIsICJ1c2ItcmluZy1kY2JhYXAiLCAidXNiLXJpbmctY29uZmlnIn07CnN0YXRpYyBjb25zdCBjaGFyICpjb25zdCBrQ29yZUtleXNbNl0gPSB7InVzYi1sdHNzbSIsICJ1c2ItcGh5MmNmZyIsICJ1c2Itc3NwaXBlY3RsIiwgInVzYi1kc3RzIiwgInVzYi10eGZpZm8iLCAidXNiLXJ4ZmlmbyJ9OwpzdGF0aWMgY29uc3QgY2hhciAqY29uc3Qga0V2S2V5c1s4XSA9IHsidXNiLWV2MCIsICJ1c2ItZXYxIiwgInVzYi1ldjIiLCAidXNiLWV2MyIsICJ1c2ItZXY0IiwgInVzYi1ldjUiLCAidXNiLWV2NiIsICJ1c2ItZXY3In07CnN0YXRpYyBjb25zdCBjaGFyICpjb25zdCBrRXZQS2V5c1s4XSA9IHsidXNiLWV2cDAiLCAidXNiLWV2cDEiLCAidXNiLWV2cDIiLCAidXNiLWV2cDMiLCAidXNiLWV2cDQiLCAidXNiLWV2cDUiLCAidXNiLWV2cDYiLCAidXNiLWV2cDcifTsKc3RhdGljIGNvbnN0IGNoYXIgKmNvbnN0IGtDY0tleXNbMTZdID0geyJ1c2ItY2MwIiwgInVzYi1jYzEiLCAidXNiLWNjMiIsICJ1c2ItY2MzIiwgInVzYi1jYzQiLCAidXNiLWNjNSIsICJ1c2ItY2M2IiwgInVzYi1jYzciLAogICAgInVzYi1jYzgiLCAidXNiLWNjOSIsICJ1c2ItY2MxMCIsICJ1c2ItY2MxMSIsICJ1c2ItY2MxMiIsICJ1c2ItY2MxMyIsICJ1c2ItY2MxNCIsICJ1c2ItY2MxNSJ9Owo="
+PUBLISH = "ICAgIHVzYlNldCgidXNiLWxhc3QtZGV2aWNlIiwgKHVuc2lnbmVkIGxvbmcgbG9uZyluYXRpdmVfdXNiX3N0YXRzWzUzXSwgMzIpOwogICAgdXNiU2V0KCJ1c2ItZXYtdG90YWwiLCAodW5zaWduZWQgbG9uZyBsb25nKWdFdlRvdGFsLCAzMik7CiAgICBmb3IgKHVuc2lnbmVkIGkgPSAwOyBpIDwgNjsgKytpKSB1c2JTZXQoa1JpbmdLZXlzW2ldLCAodW5zaWduZWQgbG9uZyBsb25nKWdSaW5nSW5mb1tpXSwgMzIpOwogICAgZm9yICh1bnNpZ25lZCBpID0gMDsgaSA8IDY7ICsraSkgdXNiU2V0KGtDb3JlS2V5c1tpXSwgKHVuc2lnbmVkIGxvbmcgbG9uZylnQ29yZUluZm9baV0sIDMyKTsKICAgIGZvciAodW5zaWduZWQgaSA9IDA7IGkgPCAxNjsgKytpKSB1c2JTZXQoa0NjS2V5c1tpXSwgKHVuc2lnbmVkIGxvbmcgbG9uZylnRXZDb2RlW2ldLCAzMik7CiAgICBmb3IgKHVuc2lnbmVkIGkgPSAwOyBpIDwgODsgKytpKSB7CiAgICAgICAgdXNiU2V0KGtFdktleXNbaV0sICh1bnNpZ25lZCBsb25nIGxvbmcpZ0V2TGFzdFtpXSwgMzIpOwogICAgICAgIHVzYlNldChrRXZQS2V5c1tpXSwgKHVuc2lnbmVkIGxvbmcgbG9uZylnRXZMYXN0UFtpXSwgMzIpOwogICAgfQ=="
+RING_FN = "Ly8gVGhlIGV2ZW50IHJpbmcgdGhlIHN5c3RlbSdzIHhIQ0kgZHJpdmVyIGxlZnQgYmVoaW5kOiB0aGUgcnVudGltZSByZWdpc3RlciBzZXQgaG9sZHMgdGhlIHNlZ21lbnQgdGFibGUgYWRkcmVzcyBhbmQgc2l6ZSwKLy8gdGhlIGZpcnN0IHNlZ21lbnQgdGFibGUgZW50cnkgaG9sZHMgdGhlIHJpbmcgaXRzZWxmLiBFdmVyeSBldmVudCB0aGUgY29udHJvbGxlciB3cml0ZXMgc2l0cyB0aGVyZSB1bnRpbCB0aGUgZHJpdmVyIHdhbGtzCi8vIHBhc3QgaXQsIHNvIGZvbGxvd2luZyB0aGUgZGVxdWV1ZSBwb2ludGVyIGNhdGNoZXMgdGhlIHRyYW5zZmVyIGFuZCBjb21tYW5kIGNvbXBsZXRpb25zLCBub3Qgb25seSB0aGUgcmluZydzIG9sZGVyIHRyYXNoLgpzdGF0aWMgUmVnaW9uIGdYaGNpUnQsIGdFdlNlZywgZ0V2UmluZzsKc3RhdGljIHVpbnQ2NF90IGdFdlNlZ1BhID0gMCwgZ0V2UmluZ1BhID0gMDsKc3RhdGljIGJvb2wgZ0V2SW5pdCA9IGZhbHNlOwpzdGF0aWMgdWludDMyX3QgZ0V2VGljayA9IDA7CnN0YXRpYyB1aW50NjRfdCBnRXZDdXJzb3IgPSAwOwpzdGF0aWMgdm9pZCBob3N0UmluZygpIHsKICAgIGlmICghZ1hoY2lSZWdzLnZhKSByZXR1cm47CiAgICBpZiAoIWdYaGNpUnQudmEgJiYgIW1hcFJlZ2lvbihnWGhjaVJ0LCBrQ29yZSwgMHg0MDAwKSkgcmV0dXJuOwogICAgY29uc3Qgdm9sYXRpbGUgdWludDMyX3QgKmNhcCA9IGdYaGNpUnQudmE7CiAgICBpZiAoIWNhcFswXSkgcmV0dXJuOwogICAgY29uc3Qgdm9sYXRpbGUgdWludDMyX3QgKm9wID0gY2FwICsgKGNhcFswXSAmIDB4ZmZ1KSAvIDQ7CiAgICBjb25zdCB1aW50MzJfdCBydHNvZmYgPSBjYXBbMHgxOCAvIDRdICYgfjB4MWZ1OwogICAgaWYgKHJ0c29mZiA8IDB4MjAgfHwgcnRzb2ZmID4gMHgzZTAwKSByZXR1cm47CiAgICBnUmluZ0luZm9bM10gPSBvcFsweDE4IC8gNF07IGdSaW5nSW5mb1s0XSA9IG9wWzB4MzAgLyA0XTsgZ1JpbmdJbmZvWzVdID0gb3BbMHgzOCAvIDRdOwogICAgY29uc3Qgdm9sYXRpbGUgdWludDMyX3QgKnJ0ID0gcmVpbnRlcnByZXRfY2FzdDxjb25zdCB2b2xhdGlsZSB1aW50MzJfdCAqPihyZWludGVycHJldF9jYXN0PGNvbnN0IHZvbGF0aWxlIHVpbnQ4X3QgKj4oY2FwKSArIHJ0c29mZik7CiAgICBnUmluZ0luZm9bMF0gPSBydFsweDI4IC8gNF07CiAgICBpZiAoIShnUmluZ0luZm9bMF0gJiAweGZmZmZ1KSkgcmV0dXJuOwogICAgY29uc3QgdWludDY0X3Qgc2VnUGEgPSAoKHVpbnQ2NF90KXJ0WzB4MzQgLyA0XSA8PCAzMikgfCAocnRbMHgzMCAvIDRdICYgfjB4M2Z1KTsKICAgIGNvbnN0IHVpbnQ2NF90IGVyZHAgPSAoKHVpbnQ2NF90KXJ0WzB4M2MgLyA0XSA8PCAzMikgfCAocnRbMHgzOCAvIDRdICYgfjB4ZnUpOwogICAgZ1JpbmdJbmZvWzJdID0gKHVpbnQzMl90KWVyZHA7CiAgICBpZiAoIXNlZ1BhKSByZXR1cm47CiAgICBpZiAoc2VnUGEgIT0gZ0V2U2VnUGEpIHsKICAgICAgICBpZiAoZ0V2U2VnLm1hcCkge2dFdlNlZy5tYXAtPnJlbGVhc2UoKTsgZ0V2U2VnLm1hcCA9IG51bGxwdHI7IGdFdlNlZy52YSA9IG51bGxwdHI7fQogICAgICAgIGlmICghbWFwUmVnaW9uKGdFdlNlZywgc2VnUGEsIDB4MTAwMCkpIHtnRXZTZWdQYSA9IDA7IHJldHVybjt9CiAgICAgICAgZ0V2U2VnUGEgPSBzZWdQYTsKICAgIH0KICAgIGNvbnN0IHZvbGF0aWxlIHVpbnQzMl90ICpzZWcgPSBnRXZTZWcudmE7CiAgICBpZiAoIXNlZykgcmV0dXJuOwogICAgY29uc3QgdWludDY0X3QgcmluZ1BhID0gKCh1aW50NjRfdClzZWdbMV0gPDwgMzIpIHwgKHNlZ1swXSAmIH4weDNmdSk7CiAgICBjb25zdCB1aW50MzJfdCBlbnRyaWVzID0gc2VnWzJdOwogICAgZ1JpbmdJbmZvWzFdID0gKHVpbnQzMl90KXJpbmdQYTsKICAgIGlmICghcmluZ1BhIHx8IGVudHJpZXMgPCA4IHx8IGVudHJpZXMgPiA0MDk2KSByZXR1cm47CiAgICBpZiAocmluZ1BhICE9IGdFdlJpbmdQYSkgewogICAgICAgIGlmIChnRXZSaW5nLm1hcCkge2dFdlJpbmcubWFwLT5yZWxlYXNlKCk7IGdFdlJpbmcubWFwID0gbnVsbHB0cjsgZ0V2UmluZy52YSA9IG51bGxwdHI7fQogICAgICAgIGlmICghbWFwUmVnaW9uKGdFdlJpbmcsIHJpbmdQYSwgKHVpbnQ2NF90KWVudHJpZXMgKiAxNikpIHtnRXZSaW5nUGEgPSAwOyByZXR1cm47fQogICAgICAgIGdFdlJpbmdQYSA9IHJpbmdQYTsgZ0V2SW5pdCA9IGZhbHNlOwogICAgfQogICAgaWYgKCFnRXZSaW5nLnZhKSByZXR1cm47CiAgICBjb25zdCB1aW50NjRfdCBpbmRleCA9ICgoZXJkcCA+IHJpbmdQYSA/IGVyZHAgLSByaW5nUGEgOiAwKSAvIDE2KSAmIChlbnRyaWVzIC0gMSk7CiAgICBpZiAoIWdFdkluaXQpIHtnRXZDdXJzb3IgPSBpbmRleDsgZ0V2SW5pdCA9IHRydWU7fQogICAgZm9yICh1bnNpZ25lZCBndWFyZCA9IDA7IGdFdkN1cnNvciAhPSBpbmRleCAmJiBndWFyZCA8IDEwMjQ7ICsrZ3VhcmQpIHsKICAgICAgICBjb25zdCB2b2xhdGlsZSB1aW50MzJfdCAqdHJiID0gcmVpbnRlcnByZXRfY2FzdDxjb25zdCB2b2xhdGlsZSB1aW50MzJfdCAqPihyZWludGVycHJldF9jYXN0PGNvbnN0IHZvbGF0aWxlIHVpbnQ4X3QgKj4oZ0V2UmluZy52YSkgKyBnRXZDdXJzb3IgKiAxNik7CiAgICAgICAgY29uc3QgdWludDMyX3QgZDMgPSB0cmJbM10sIGQyID0gdHJiWzJdOwogICAgICAgIGNvbnN0IHVpbnQzMl90IHR5cGUgPSAoZDMgPj4gMTApICYgMHgzZnUsIGNvZGUgPSAoZDMgPj4gMjQpICYgMHhmZnUsIHNsb3QgPSBkMyAmIDB4ZmZ1OwogICAgICAgIGlmICh0eXBlID09IDMyIHx8IHR5cGUgPT0gMzMgfHwgdHlwZSA9PSAzNCkgewogICAgICAgICAgICArK2dFdlRvdGFsOwogICAgICAgICAgICBpZiAoY29kZSA8IDE2KSArK2dFdkNvZGVbY29kZV07CiAgICAgICAgICAgIGZvciAodW5zaWduZWQgaSA9IDc7IGkgPiAwOyAtLWkpIHtnRXZMYXN0W2ldID0gZ0V2TGFzdFtpIC0gMV07IGdFdkxhc3RQW2ldID0gZ0V2TGFzdFBbaSAtIDFdO30KICAgICAgICAgICAgZ0V2TGFzdFswXSA9ICh0eXBlIDw8IDI0KSB8IChjb2RlIDw8IDE2KSB8IHNsb3Q7IGdFdkxhc3RQWzBdID0gZDI7CiAgICAgICAgfQogICAgICAgIGdFdkN1cnNvciA9IChnRXZDdXJzb3IgKyAxKSAmIChlbnRyaWVzIC0gMSk7CiAgICB9Cn0="
+CORE_READ = "ICAgIGhvc3RSaW5nKCk7CiAgICBpZiAoZ0dsb2JhbHMudmEpIHsKICAgICAgICBnQ29yZUluZm9bMF0gPSBnR2xvYmFscy52YVsweDE2NCAvIDRdOyAgIC8vIEdEQkdMVFNTTSwgdGhlIGxpbmsgdHJhaW5pbmcgc3RhdGUKICAgICAgICBnQ29yZUluZm9bMV0gPSBnR2xvYmFscy52YVsweDIwMCAvIDRdOyAgIC8vIEdVU0IyUEhZQ0ZHMAogICAgICAgIGdDb3JlSW5mb1syXSA9IGdHbG9iYWxzLnZhWzB4MmMwIC8gNF07ICAgLy8gR1VTQjNQSVBFQ1RMMAogICAgICAgIGdDb3JlSW5mb1szXSA9IGdHbG9iYWxzLnZhWzB4NzBjIC8gNF07ICAgLy8gRFNUUwogICAgICAgIGdDb3JlSW5mb1s0XSA9IGdHbG9iYWxzLnZhWzB4YzMwIC8gNF07ICAgLy8gR1RYRklGT1NJWjAKICAgICAgICBnQ29yZUluZm9bNV0gPSBnR2xvYmFscy52YVsweGMzOCAvIDRdOyAgIC8vIEdSWEZJRk9TSVowCiAgICB9"
+POLL_OLD = "ICAgICAgICAgICAgICAgIGNsb2NrX2ludGVydmFsX3RvX2RlYWRsaW5lKDEsIGtTZWNvbmRTY2FsZSwgJmRlYWRsaW5lKTsKICAgICAgICAgICAgICAgIElPTG9ja1NsZWVwRGVhZGxpbmUoZ1JvbGVMb2NrLCAmZ1JvbGVXYW50ZWQsIGRlYWRsaW5lLCBUSFJFQURfVU5JTlQpOwogICAgICAgICAgICAgICAgaG9zdFN0YXRzKCk7CiAgICAgICAgICAgICAgICBwdWJsaXNoVXNiU3RhdHMoKTs="
+POLL_NEW = "ICAgICAgICAgICAgICAgIGNsb2NrX2ludGVydmFsX3RvX2RlYWRsaW5lKDEwLCBrTWlsbGlzZWNvbmRTY2FsZSwgJmRlYWRsaW5lKTsKICAgICAgICAgICAgICAgIElPTG9ja1NsZWVwRGVhZGxpbmUoZ1JvbGVMb2NrLCAmZ1JvbGVXYW50ZWQsIGRlYWRsaW5lLCBUSFJFQURfVU5JTlQpOwogICAgICAgICAgICAgICAgaG9zdFJpbmcoKTsKICAgICAgICAgICAgICAgIGlmICghKCsrZ0V2VGljayAlIDEwMCkpIHtob3N0U3RhdHMoKTsgcHVibGlzaFVzYlN0YXRzKCk7fQ=="
+
+def dec(s):
+    return base64.b64decode(s).decode('utf-8')
 
 EDITS = [
     ('// usb=4: what the role machine and the port manager see, published on the provider so the system side can read it with ioreg.\nstatic void publishUsbStats() {',
-     RING_DECL + '// usb=4: what the role machine and the port manager see, published on the provider so the system side can read it with ioreg.\nstatic void publishUsbStats() {'),
-    ('    usbSet("usb-last-device", (unsigned long long)native_usb_stats[53], 32);\n}',
-     PUBLISH + '\n}'),
-    ('\nvoid hostStats() {', '\n' + RING_FN + '\nvoid hostStats() {'),
-    ('    native_usb_stats[51] = gXhciRegs.va[1];\n', '    native_usb_stats[51] = gXhciRegs.va[1];\n    hostRing();\n'),
+     dec(DECL) + '// usb=4: what the role machine and the port manager see, published on the provider so the system side can read it with ioreg.\nstatic void publishUsbStats() {'),
+    ('    usbSet("usb-last-device", (unsigned long long)native_usb_stats[53], 32);\n}', dec(PUBLISH) + '\n}'),
+    ('\nvoid hostStats() {', '\n' + dec(RING_FN) + '\nvoid hostStats() {'),
+    ('    native_usb_stats[51] = gXhciRegs.va[1];', '    native_usb_stats[51] = gXhciRegs.va[1];\n' + dec(CORE_READ)),
+    (dec(POLL_OLD), dec(POLL_NEW)),
 ]
 
-with open(PATH, 'r', encoding='utf-8') as handle:
+with open(PATH, 'r', encoding='utf-8', newline='') as handle:
     text = handle.read()
 for old, new in EDITS:
     if text.count(old) != 1:
         sys.exit('usb-ring: anchor count %d for %r' % (text.count(old), old[:60]))
     text = text.replace(old, new, 1)
-with open(PATH, 'w', encoding='utf-8') as handle:
+with open(PATH, 'w', encoding='utf-8', newline='') as handle:
     handle.write(text)
 print('usb-ring: patched', PATH)
