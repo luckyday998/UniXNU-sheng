@@ -130,8 +130,8 @@ jobs:
         run: python3 device/.github/usb-otg.py device
       - name: Stop and reset the device controller before host mode
         run: python3 device/.github/usb-switch.py device
-      - name: Select the UTMI PIPE clock and decode xHCI transfers
-        run: python3 device/.github/usb-utmi.py device
+      - name: Disable RAM clock gating and decode xHCI events
+        run: python3 device/.github/usb-s.py device
       - name: Heal a poisoned touch reference
         run: python3 device/.github/touch-heal.py device
       - name: Expose the cover touchpad as a built-in Apple Multitouch trackpad
