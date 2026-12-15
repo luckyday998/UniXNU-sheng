@@ -22,6 +22,13 @@ enum {
   BR_STATUS_DONE = 1u << 0, BR_STATUS_ERRORS = 0xeu,      // bits 1..3: failed, denied, dropped
   BR_SDAM_PPID = 0x071, BR_REBOOT_CELL = 0x48,
   BR_REBOOT_MASK = 0xfe, BR_REBOOT_SHIFT = 1, BR_REBOOT_BOOTLOADER = 2, BR_REBOOT_NORMAL = 0,
+  // PMK8550 PON_PBS (SID 0, register 0x0800): PON type/subtype at +4/+5 and, for GEN3, the PS_HOLD reset type at
+  // +0x52 (bits 3:0) with the enable bit in +0x53 (bit 7). Downstream qpnp-power-on.c / pm8941-pwrkey.c layout.
+  BR_PON_PPID = 0x008, BR_PON_TYPE = 0x04, BR_PON_SUBTYPE = 0x05,
+  BR_PON_TYPE_PON = 0x01, BR_PON_SUBTYPE_GEN3_PBS = 0x08, BR_PON_SUBTYPE_GEN3_HLOS = 0x09,
+  BR_PON_PS_HOLD_RST_CTL = 0x52, BR_PON_PS_HOLD_RST_CTL2 = 0x53,
+  BR_PON_RESET_EN = 0x80, BR_PON_TYPE_MASK = 0x0f,
+  BR_PON_TYPE_WARM_RESET = 0x01, BR_PON_TYPE_SHUTDOWN = 0x04, BR_PON_TYPE_DVDD_SHUTDOWN = 0x05, BR_PON_TYPE_HARD_RESET = 0x07,
   BR_POLLS = 100000,
   BR_WDT_CONTROL = 0x86000005u, BR_WDT_STATUS = 0x86000006u,
   BR_WDT_PING = 0x86000007u, BR_WDT_SET_TIME = 0x86000008u,
@@ -36,20 +43,22 @@ struct br_found {uint32_t version, apids; int apid, owner;};
 
 static inline uint32_t br_cmd(uint8_t op, uint8_t byte_addr, uint8_t bc) {return ((uint32_t)op << 27) | ((uint32_t)byte_addr << 4) | (bc & 7u);}
 
-// Version, APID count and the APID that serves the SDAM peripheral for this EE. 0 on success; every refusal has its own code.
-static inline int br_find(const struct br_arbiter *a, struct br_found *f) {
+// Version, APID count and the APID that serves a peripheral (PPID) for this EE. 0 on success; every refusal has its own code.
+static inline int br_find_ppid(const struct br_arbiter *a, struct br_found *f, uint32_t ppid) {
   f->version = a->core[0]; f->apids = a->core[BR_FEATURES / 4] & BR_FEATURES_APIDS_MASK; f->apid = -1; f->owner = -1;
   if (f->version < BR_VERSION_V7_MIN || f->version >= BR_VERSION_V8_MIN) return 1;   // not the layout this code knows
   if (!f->apids || f->apids > 1024) return 2;
   for (uint32_t i = 0; i < f->apids; ++i) {
     uint32_t map = a->core[(BR_APID_MAP + 4 * i) / 4];
-    if (!map || ((map >> 8) & 0xfff) != BR_SDAM_PPID) continue;
+    if (!map || ((map >> 8) & 0xfff) != ppid) continue;
     int owner = (int)(a->cnfg[(BR_CNFG_OWNER + 4 * i) / 4] & 7u);
     // As the mainline driver picks it: the first mapping, replaced by one this EE owns.
     if (f->apid < 0 || owner == a->ee) {f->apid = (int)i; f->owner = owner;}
   }
   return f->apid < 0 ? 3 : 0;
 }
+// Version, APID count and the APID that serves the SDAM peripheral for this EE.
+static inline int br_find(const struct br_arbiter *a, struct br_found *f) {return br_find_ppid(a, f, BR_SDAM_PPID);}
 static inline int br_wait(volatile uint32_t *base) {
   for (unsigned n = 0; n < BR_POLLS; ++n) {
     uint32_t s = base[BR_STATUS / 4];
@@ -71,6 +80,18 @@ static inline int br_write8(volatile uint32_t *chn, int apid, uint8_t byte_addr,
   ch[BR_WDATA0 / 4] = value;
   ch[BR_CMD / 4] = br_cmd(BR_OP_EXT_WRITEL, byte_addr, 0);
   return br_wait(ch);
+}
+// Read-modify-write of one peripheral byte: bits in mask are replaced by value, then the byte is read back. 0 = written and verified.
+static inline int br_update8(volatile uint32_t *obs, volatile uint32_t *chn, const struct br_arbiter *a, int apid, uint8_t byte_addr,
+                             uint8_t mask, uint8_t value, uint8_t *before, uint8_t *after) {
+  int rc = br_read8(obs, a, apid, byte_addr, before);
+  if (rc) return 10 + rc;
+  uint8_t next = (uint8_t)((*before & ~mask) | (value & mask));
+  rc = br_write8(chn, apid, byte_addr, next);
+  if (rc) return 20 + rc;
+  rc = br_read8(obs, a, apid, byte_addr, after);
+  if (rc) return 30 + rc;
+  return *after == next ? 0 : 40;
 }
 // Sets the reboot-reason cell to one value (leaving bit 0) and reads it back. 0 = written and verified.
 static inline int br_set_reason(volatile uint32_t *obs, volatile uint32_t *chn, const struct br_arbiter *a, int apid, uint8_t value,
