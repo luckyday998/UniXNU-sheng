@@ -35,6 +35,9 @@ static uint64_t psci(uint64_t fid, uint64_t a1) {
 }
 
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+static int pon_set_type(uint8_t type, char *text, unsigned cap);
+static int pon_read_type(uint8_t *type);
+static void pon_prepare(void);
 static int platform_off_available, platform_reset_available;
 static int platform_power_invoke(uint32_t fid) {
   const int64_t status = (int64_t)psci(fid, 0);
@@ -43,14 +46,35 @@ static int platform_power_invoke(uint32_t fid) {
   return -1;
 }
 static int platform_halt_restart(unsigned type) {
+  char text[160];
   IOLog("[power] platform request %u off=%d reset=%d\n", type,
         platform_off_available, platform_reset_available);
+  if (type == kPEHaltCPU || type == kPEUPSDelayHaltCPU) {
+    // Gunyah's SYSTEM_OFF and SYSTEM_RESET both drop PS_HOLD; the PMIC decides from the PS_HOLD reset type.
+    // The bootloader leaves a reset type, so Android first writes SHUTDOWN and then drops PS_HOLD. Do the same.
+    const int pon = pon_set_type(BR_PON_TYPE_SHUTDOWN, text, sizeof text);
+    IOLog("[power] shutdown: %s\n", text);
+    if (pon == 0) {
+      (void)platform_power_invoke(BootPowerOff);
+      // SYSTEM_OFF returned: SYSTEM_RESET also drops PS_HOLD, now with type SHUTDOWN, so the PMIC powers off.
+      (void)platform_power_invoke(BootPowerReset);
+      return -1;
+    }
+  } else if (type == kPERestartCPU) {
+    uint8_t current = 0;
+    if (pon_read_type(&current) == 0 && (current == BR_PON_TYPE_SHUTDOWN || current == BR_PON_TYPE_DVDD_SHUTDOWN)) {
+      IOLog("[power] restart: PS_HOLD type %u is a shutdown, setting hard reset\n", current);
+      (void)pon_set_type(BR_PON_TYPE_HARD_RESET, text, sizeof text);
+      IOLog("[power] restart: %s\n", text);
+    }
+  }
   return boot_power_dispatch(type, platform_off_available, platform_reset_available,
                              platform_power_invoke);
 }
 void boot_reset_install_platform(void) {
   platform_off_available = (int32_t)psci(PsciFeatures, BootPowerOff) >= 0;
   platform_reset_available = (int32_t)psci(PsciFeatures, BootPowerReset) >= 0;
+  pon_prepare();
   int (*expected)(unsigned) = NULL;
   const int installed = __atomic_compare_exchange_n(&PE_halt_restart, &expected,
       platform_halt_restart, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
@@ -78,15 +102,15 @@ static void unmap_all(struct reset_maps *m) {
   if (m->chn) ml_io_unmap((vm_offset_t)m->chn, (vm_size_t)m->chn_size);
   memset(m, 0, sizeof *m);
 }
-// Maps the arbiter, finds the SDAM's APID and maps its observer (and, when asked, read/write) channels. 0 = ready.
-static int open_maps(struct reset_maps *m, int want_write) {
+// Maps the arbiter, finds a peripheral's APID and maps its observer (and, when asked, read/write) channels. 0 = ready.
+static int open_maps_ppid(struct reset_maps *m, int want_write, uint32_t ppid) {
   memset(m, 0, sizeof *m);
   m->find = -1;
   m->a.ee = 0;   // qcom,ee = <0>
   m->a.core = map(SpmiCore, SpmiCoreSize);
   m->a.cnfg = map(SpmiCnfg, SpmiCnfgSize);
   if (!m->a.core || !m->a.cnfg) return 1;
-  m->find = br_find(&m->a, &m->f);
+  m->find = br_find_ppid(&m->a, &m->f, ppid);
   if (m->find) return 2;
   m->obs_size = ((uint64_t)BR_OBS_APID_STRIDE * ((uint64_t)m->f.apid + 1) + 0xfff) & ~0xfffull;
   m->obs = map(SpmiObsrvr, m->obs_size);
@@ -98,6 +122,67 @@ static int open_maps(struct reset_maps *m, int want_write) {
   }
   return 0;
 }
+static int open_maps(struct reset_maps *m, int want_write) {return open_maps_ppid(m, want_write, BR_SDAM_PPID);}
+
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+// PMK8550 PON_PBS, kept mapped from early boot: the shutdown path must not map memory or allocate.
+struct pon_keep {
+  struct reset_maps m;
+  int ready;
+};
+static struct pon_keep pon;
+static void pon_prepare(void) {
+  struct reset_maps m;
+  uint8_t type = 0, subtype = 0, ctl = 0, ctl2 = 0;
+  int rc = open_maps_ppid(&m, 1, BR_PON_PPID);
+  if (rc) {
+    IOLog("[power] PON unavailable: open=%d find=%d\n", rc, m.find);
+    unmap_all(&m);
+    return;
+  }
+  if (m.f.owner != m.a.ee) {
+    IOLog("[power] PON unavailable: apid %d is owned by EE %d\n", m.f.apid, m.f.owner);
+    unmap_all(&m);
+    return;
+  }
+  rc = br_read8(m.obs, &m.a, m.f.apid, BR_PON_TYPE, &type);
+  if (!rc) rc = br_read8(m.obs, &m.a, m.f.apid, BR_PON_SUBTYPE, &subtype);
+  if (rc || type != BR_PON_TYPE_PON || (subtype != BR_PON_SUBTYPE_GEN3_PBS && subtype != BR_PON_SUBTYPE_GEN3_HLOS)) {
+    IOLog("[power] PON unavailable: read=%d type %02x subtype %02x (need PON GEN3)\n", rc, type, subtype);
+    unmap_all(&m);
+    return;
+  }
+  const int r1 = br_read8(m.obs, &m.a, m.f.apid, BR_PON_PS_HOLD_RST_CTL, &ctl);
+  const int r2 = br_read8(m.obs, &m.a, m.f.apid, BR_PON_PS_HOLD_RST_CTL2, &ctl2);
+  pon.m = m;
+  pon.ready = 1;
+  IOLog("[power] PON ready: apid %d subtype %02x ctl %02x (type %u) ctl2 %02x (enabled=%d) read=%d/%d\n",
+        m.f.apid, subtype, ctl, (unsigned)(ctl & BR_PON_TYPE_MASK), ctl2, (ctl2 & BR_PON_RESET_EN) != 0, r1, r2);
+}
+static int pon_read_type(uint8_t *type) {
+  if (!pon.ready) return -1;
+  uint8_t v = 0;
+  const int rc = br_read8(pon.m.obs, &pon.m.a, pon.m.f.apid, BR_PON_PS_HOLD_RST_CTL, &v);
+  if (rc) return -2;
+  *type = v & BR_PON_TYPE_MASK;
+  return 0;
+}
+static int pon_set_type(uint8_t type, char *text, unsigned cap) {
+  if (!pon.ready) {snprintf(text, cap, "PON not available"); return 1;}
+  uint8_t ctl_before = 0, ctl_after = 0, dis_before = 0, dis_after = 0, en_before = 0, en_after = 0;
+  // qpnp_pon_reset_config: disable, 500 us, write the type, enable again even when the type write failed.
+  const int disable = br_update8(pon.m.obs, pon.m.chn, &pon.m.a, pon.m.f.apid,
+                                 BR_PON_PS_HOLD_RST_CTL2, BR_PON_RESET_EN, 0, &dis_before, &dis_after);
+  delay(500);
+  const int change = disable ? -1 : br_update8(pon.m.obs, pon.m.chn, &pon.m.a, pon.m.f.apid,
+                                               BR_PON_PS_HOLD_RST_CTL, BR_PON_TYPE_MASK, type, &ctl_before, &ctl_after);
+  const int enable = br_update8(pon.m.obs, pon.m.chn, &pon.m.a, pon.m.f.apid,
+                                BR_PON_PS_HOLD_RST_CTL2, BR_PON_RESET_EN, BR_PON_RESET_EN, &en_before, &en_after);
+  snprintf(text, cap, "pshold type=%u disable=%d change=%d enable=%d ctl %02x->%02x ctl2 %02x->%02x->%02x",
+           type, disable, change, enable, ctl_before, ctl_after, dis_before, dis_after, en_after);
+  return (disable || change || enable) ? 1 : 0;
+}
+#endif
 
 // The arbiter and the SDAM cell, read only. Fills text; returns 0 when the cell can be written (version known, APID found, owned by this EE).
 int boot_reset_probe(char *text, unsigned cap) {
