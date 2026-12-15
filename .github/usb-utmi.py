@@ -174,6 +174,12 @@ static void hostRing();'''),
     usbSet("usb-smmu", (unsigned long long)native_usb_stats[7], 32);
     usbSet("usb-superspeed", (unsigned long long)gSuperSpeed, 32);
     usbSet("usb-devices", (unsigned long long)native_usb_stats[52], 32);'''),
+    ('''    usbSet("usb-superspeed", (unsigned long long)gSuperSpeed, 32);''',
+     '''    usbSet("usb-superspeed", (unsigned long long)gSuperSpeed, 32);
+    usbSet("usb-gsnpsid", (unsigned long long)native_usb_stats[1], 32);
+    usbSet("usb-gver", (unsigned long long)(gGlobals.va ? gGlobals.va[0x1a0 / 4] : 0), 32);'''),
+    ('''        if (ip == 0x3331u && ver == 0x3230302au) *gctl = *gctl & ~(1u << 0);''',
+     '''        if (ip == 0x3331u && ver == 0x3230302au) *gctl = *gctl | (1u << 0); // build R: OnePlus hostSwitch sets DSBLCLKGTNG'''),
 ]
 
 with open(PATH, 'r', encoding='utf-8', newline='') as handle:
