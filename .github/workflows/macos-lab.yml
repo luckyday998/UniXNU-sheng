@@ -1,4 +1,3 @@
-77f0990eba198e86e8229bd80feabee4bc7b609e
 name: sheng macOS lab
 
 on:
@@ -131,6 +130,12 @@ jobs:
         run: python3 device/.github/usb-otg.py device
       - name: Stop and reset the device controller before host mode
         run: python3 device/.github/usb-switch.py device
+      - name: Select the UTMI PIPE clock and decode xHCI transfers
+        run: python3 device/.github/usb-utmi.py device
+      - name: Heal a poisoned touch reference
+        run: python3 device/.github/touch-heal.py device
+      - name: Expose the cover touchpad as a built-in Apple Multitouch trackpad
+        run: python3 device/.github/touchpad-mt.py device
       - name: Fix MTLFunctionConstant required getter
         run: python3 device/.github/weather-selector.py UniXNU
       - name: Install build tools
@@ -269,4 +274,5 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/xnu-work
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/fakeroot
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/xnu
+
 
