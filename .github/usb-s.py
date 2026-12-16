@@ -400,29 +400,7 @@ OLD_DB = '''        at[0] = (uint32_t)value;
 };
 OSDefineMetaClassAndStructors(QcomDwc3Xhci, AppleUSBXHCI)'''
 
-NEW_DB = '''        at[0] = (uint32_t)value;
-        barrier();
-    }
-    // build V: the DWC3 doorbell write is posted. Flush it with a read of the same dword so a transfer doorbell cannot
-    // sit in a write buffer while the controller waits for it.
-    IOReturn ringDoorbell(uint32_t slot, uint32_t target) override {
-        __asm__ volatile("dmb oshst" ::: "memory");
-        const IOReturn result = AppleUSBXHCI::ringDoorbell(slot, target);
-        if (result == kIOReturnSuccess) {
-            static Region db = {};
-            if (!db.va && !mapRegion(db, kCore, 0x3000)) return result;
-            const volatile uint32_t *cap = db.va;
-            const uint32_t base = cap[0x14 / 4] & ~3u;
-            const uint32_t slots = cap[1] & 0xffu;
-            if (slot <= slots && base >= 0x20 && base <= 0x3000 - 4 * (slot + 1)) {
-                (void)db.va[base / 4 + slot];
-                barrier();
-            }
-        }
-        return result;
-    }
-};
-OSDefineMetaClassAndStructors(QcomDwc3Xhci, AppleUSBXHCI)'''
+NEW_DB = OLD_DB  # build V2: explicit ringDoorbell override dropped (not a virtual in the generated ABI header)
 
 OLD_SRST = '    if (role != kRoleHost || ip == 0x5533u || (ip == 0x3331u && ver < 0x31393061u)) {'
 NEW_SRST = '    if (role != kRoleHost || ip == 0x5533u || (ip == 0x3331u && ver < 0x3139302au)) {'
@@ -467,4 +445,4 @@ for old, new in ((OLD_PRIMARY, NEW_PRIMARY), (OLD_UNREG, NEW_UNREG), (OLD_DB, NE
         print('build V anchor count', n, repr(old[:70])); _sys.exit(1)
     text = text.replace(old, new)
 open(PATH, 'w', encoding='utf-8', newline='').write(text)
-print('build V edits applied to', PATH)
+print('build V2 edits applied to', PATH)
