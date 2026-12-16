@@ -325,3 +325,146 @@ for old, new in ((OLD_GLOBALS, NEW_GLOBALS), (OLD_PUB, NEW_PUB)):
     text = text.replace(old, new)
 open(PATH, 'w', encoding='utf-8', newline='').write(text)
 print('build U edits applied to', PATH)
+
+
+# === build V layer ===
+# Single-threaded xHCI handler delivery, DWC3 doorbell flush, corrected DWC31 soft-reset threshold and host errata.
+import sys as _sys
+text = open(PATH, encoding='utf-8').read()
+
+OLD_PRIMARY = '''    volatile int inFlight = 0;
+    static void primary(void *) {
+        QcomDwc3Nub *self = gActiveNub;
+        native_usb_stats[11] = native_usb_stats[11] + 1;
+        ++gIrqPrimary;
+        captureTail();
+        if (self && self->action) self->action(self->target, self->refcon, self, 0);
+    }
+    void unmask() {if (gActiveNub == this) armcpu_spi_mask(kIrq, !enabled);}
+public:
+    // The registered handler drains the event ring itself, so a poke costs nothing when the ring is empty. This replaces a
+    // delivery the SPI owed us and never made.
+    static void poke() {
+        QcomDwc3Nub *self = gActiveNub;
+        if (!self || !self->action || !self->enabled) return;
+        if (__atomic_exchange_n((int *)&self->inFlight, 1, __ATOMIC_SEQ_CST)) {++gIrqBusy; return;}
+        self->action(self->target, self->refcon, self, 0);
+        ++gIrqDelivered;
+        __atomic_store_n((int *)&self->inFlight, 0, __ATOMIC_SEQ_CST);
+    }'''
+
+NEW_PRIMARY = '''    volatile int inFlight = 0;
+    volatile int pending = 0;
+    static void primary(void *) {
+        QcomDwc3Nub *self = gActiveNub;
+        native_usb_stats[11] = native_usb_stats[11] + 1;
+        ++gIrqPrimary;
+        captureTail();
+        // build V: Apple's handler is never entered from interrupt context. The line is held masked until the role
+        // thread delivers the event, so the handler runs on one thread at a time (build T called it from both the
+        // GIC handler and the 10 ms poke at once).
+        if (self) {
+            __atomic_store_n(&self->pending, 1, __ATOMIC_SEQ_CST);
+            armcpu_spi_mask(kIrq, true);
+        }
+    }
+    void unmask() {if (gActiveNub == this) armcpu_spi_mask(kIrq, !enabled);}
+public:
+    static void poke() {
+        QcomDwc3Nub *self = gActiveNub;
+        if (!self || !self->action || !self->enabled) return;
+        if (__atomic_exchange_n((int *)&self->inFlight, 1, __ATOMIC_SEQ_CST)) {++gIrqBusy; return;}
+        do {
+            __atomic_store_n(&self->pending, 0, __ATOMIC_SEQ_CST);
+            self->action(self->target, self->refcon, self, 0);
+            ++gIrqDelivered;
+        } while (__atomic_exchange_n(&self->pending, 0, __ATOMIC_SEQ_CST));
+        __atomic_store_n((int *)&self->inFlight, 0, __ATOMIC_SEQ_CST);
+        if (gActiveNub == self) armcpu_spi_mask(kIrq, !self->enabled);
+    }'''
+
+OLD_UNREG = '''        enabled = false;
+        unmask();
+        action = nullptr; target = nullptr; refcon = nullptr;
+        return kIOReturnSuccess;'''
+
+NEW_UNREG = '''        enabled = false;
+        unmask();
+        for (unsigned i = 0; i < 1000 && __atomic_load_n(&inFlight, __ATOMIC_SEQ_CST); ++i) IOSleep(1);
+        action = nullptr; target = nullptr; refcon = nullptr;
+        return kIOReturnSuccess;'''
+
+OLD_DB = '''        at[0] = (uint32_t)value;
+        barrier();
+    }
+};
+OSDefineMetaClassAndStructors(QcomDwc3Xhci, AppleUSBXHCI)'''
+
+NEW_DB = '''        at[0] = (uint32_t)value;
+        barrier();
+    }
+    // build V: the DWC3 doorbell write is posted. Flush it with a read of the same dword so a transfer doorbell cannot
+    // sit in a write buffer while the controller waits for it.
+    IOReturn ringDoorbell(uint32_t slot, uint32_t target) override {
+        __asm__ volatile("dmb oshst" ::: "memory");
+        const IOReturn result = AppleUSBXHCI::ringDoorbell(slot, target);
+        if (result == kIOReturnSuccess) {
+            static Region db = {};
+            if (!db.va && !mapRegion(db, kCore, 0x3000)) return result;
+            const volatile uint32_t *cap = db.va;
+            const uint32_t base = cap[0x14 / 4] & ~3u;
+            const uint32_t slots = cap[1] & 0xffu;
+            if (slot <= slots && base >= 0x20 && base <= 0x3000 - 4 * (slot + 1)) {
+                (void)db.va[base / 4 + slot];
+                barrier();
+            }
+        }
+        return result;
+    }
+};
+OSDefineMetaClassAndStructors(QcomDwc3Xhci, AppleUSBXHCI)'''
+
+OLD_SRST = '    if (role != kRoleHost || ip == 0x5533u || (ip == 0x3331u && ver < 0x31393061u)) {'
+NEW_SRST = '    if (role != kRoleHost || ip == 0x5533u || (ip == 0x3331u && ver < 0x3139302au)) {'
+
+OLD_ERRATA = '''        gGlobals.va[0x12c / 4] = gGlobals.va[0x12c / 4] | (1u << 14);
+        gGlobals.va[0x11c / 4] = gGlobals.va[0x11c / 4] | (1u << 10);
+        if (ip == 0x3331u && ver == 0x3230302au) *gctl = *gctl & ~(1u << 0);
+        barrier();'''
+
+NEW_ERRATA = '''        gGlobals.va[0x12c / 4] = gGlobals.va[0x12c / 4] | (1u << 14);
+        gGlobals.va[0x11c / 4] = gGlobals.va[0x11c / 4] | (1u << 10);
+        // build V: DWC31 host errata (Cliffs dwc3_otg_start_host EL_23 / STAR 9001346572): USB2 inter-packet gap
+        // add-on = 1 and USB2 retry disable, for DWC_usb31 revisions from 1.70a.
+        if (ip == 0x3331u && ver >= 0x3137302au && ver != 0xffffffffu) {
+            gGlobals.va[0x11c / 4] = (gGlobals.va[0x11c / 4] & ~(7u << 21)) | (1u << 21);
+            gGlobals.va[0x60c / 4] = gGlobals.va[0x60c / 4] | (1u << 16);
+        }
+        if (ip == 0x3331u && ver == 0x3230302au) *gctl = *gctl & ~(1u << 0);
+        barrier();'''
+
+OLD_KICK = '''                db[1] = 1u;
+                barrier();
+                ++gDbForced;'''
+
+NEW_KICK = '''                db[1] = 1u;
+                barrier();
+                (void)db[1];
+                ++gDbForced;'''
+
+OLD_PUBG = '    usbSet("usb-gevntcount", (unsigned long long)(gGlobals.va ? gGlobals.va[0x40c / 4] : 0), 32);'
+NEW_PUBG = OLD_PUBG + '''
+    usbSet("usb-guctl3", (unsigned long long)(gGlobals.va ? gGlobals.va[0x60c / 4] : 0), 32);
+    usbSet("usb-gsbuscfg0", (unsigned long long)(gGlobals.va ? gGlobals.va[0x100 / 4] : 0), 32);
+    usbSet("usb-gsbuscfg1", (unsigned long long)(gGlobals.va ? gGlobals.va[0x104 / 4] : 0), 32);
+    usbSet("usb-gtxthrcfg", (unsigned long long)(gGlobals.va ? gGlobals.va[0x108 / 4] : 0), 32);
+    usbSet("usb-grxthrcfg", (unsigned long long)(gGlobals.va ? gGlobals.va[0x10c / 4] : 0), 32);'''
+
+for old, new in ((OLD_PRIMARY, NEW_PRIMARY), (OLD_UNREG, NEW_UNREG), (OLD_DB, NEW_DB), (OLD_SRST, NEW_SRST),
+                 (OLD_ERRATA, NEW_ERRATA), (OLD_KICK, NEW_KICK), (OLD_PUBG, NEW_PUBG)):
+    n = text.count(old)
+    if n != 1:
+        print('build V anchor count', n, repr(old[:70])); _sys.exit(1)
+    text = text.replace(old, new)
+open(PATH, 'w', encoding='utf-8', newline='').write(text)
+print('build V edits applied to', PATH)
