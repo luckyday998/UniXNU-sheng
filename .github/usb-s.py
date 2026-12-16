@@ -1,20 +1,15 @@
 #!/usr/bin/env python3
-"""usb-t (build T): corrected xHCI diagnostics plus OnePlus-style UTMI-as-PIPE selection before the host reset.
-- read HCCPARAMS1/CSZ, EP0 context at the right offset, full EP0 context and TRB ring, CRCR/CONFIG/USBCMD/USBSTS
-- read the DWC3 host core registers and the SMMU context bank (SCTLR/TCR/TTBR/FSR/FAR/TLB state)
-- publish the QSCRATCH general config
-- select the UTMI clock as PIPE clock in the host switch when QSCRATCH 0x8 does not already have bits 0|3
-Usage: usb-t.py <device checkout root>"""
+"""usb-u (build U): identify whether the xHC ever consumes endpoint 0's ring.
+- correct diagnostics keys: full slot context (4 dwords), full EP0 context (state, type/maxpacket, dq lo/hi, avg TRB len, max ESIT)
+- read runtime registers (MFINDEX, IMAN/IMOD, ERSTSZ, ERSTBA, ERDP) and the doorbell registers (DB0..DB3)
+- when the TRB at EP0's dequeue pointer has its cycle bit equal to the endpoint's DCS (i.e. a TD is queued and unprocessed),
+  ring doorbell 1 ourselves (DB[1] = DCI 1) and count it; watch whether dq / events move.
+Usage: usb-u.py <device checkout root>"""
 import sys, os, shutil
 ROOT = sys.argv[1] if len(sys.argv) > 1 else 'device'
 PATH = ROOT + '/drivers/QcomDwc3/QcomDwc3.cpp'
 
-GLOBALS_ANCHOR = 'static const char *const kEvPKeys[8] = {"usb-evp0", "usb-evp1", "usb-evp2", "usb-evp3", "usb-evp4", "usb-evp5", "usb-evp6", "usb-evp7"};'
-GLOBALS_ADD = GLOBALS_ANCHOR + '''
-// build T: xHCI diagnostics. Event TRB: dword2 = completion code [31:24] and transfer length [23:0];
-// dword3 = slot [31:24], endpoint [21:16], type [15:10].
-static uint32_t gXfer[8], gXferLen[8], gXferPtr[8], gXferTotal, gCmdTotal;
-static uint32_t gXhciInfo[12], gXhciExtra[8], gSmmuInfo[13], gTr[4][4];
+OLD_GLOBALS = '''static uint32_t gXhciInfo[12], gXhciExtra[8], gSmmuInfo[13], gTr[4][4];
 static const char *const kXferKeys[8] = {"usb-xf0", "usb-xf1", "usb-xf2", "usb-xf3", "usb-xf4", "usb-xf5", "usb-xf6", "usb-xf7"};
 static const char *const kXferLenKeys[8] = {"usb-xl0", "usb-xl1", "usb-xl2", "usb-xl3", "usb-xl4", "usb-xl5", "usb-xl6", "usb-xl7"};
 static const char *const kXferPtrKeys[8] = {"usb-xp0", "usb-xp1", "usb-xp2", "usb-xp3", "usb-xp4", "usb-xp5", "usb-xp6", "usb-xp7"};
@@ -23,68 +18,43 @@ static const char *const kXhciExtraKeys[8] = {"usb-xh-usbcmd", "usb-xh-usbsts", 
 static const char *const kSmmuInfoKeys[13] = {"usb-sm-sctlr", "usb-sm-tcr", "usb-sm-tcr2", "usb-sm-ttbr0l", "usb-sm-ttbr0h", "usb-sm-fsr", "usb-sm-far", "usb-sm-fsynr0", "usb-sm-smr", "usb-sm-s2cr", "usb-sm-cbar", "usb-sm-cba2r", "usb-sm-mair0"};
 static const char *const kTrKeys[16] = {"usb-xh-tr0a", "usb-xh-tr0b", "usb-xh-tr0c", "usb-xh-tr0d", "usb-xh-tr1a", "usb-xh-tr1b", "usb-xh-tr1c", "usb-xh-tr1d", "usb-xh-tr2a", "usb-xh-tr2b", "usb-xh-tr2c", "usb-xh-tr2d", "usb-xh-tr3a", "usb-xh-tr3b", "usb-xh-tr3c", "usb-xh-tr3d"};'''
 
-PUBLISH_ANCHOR = '''        usbSet(kEvKeys[i], (unsigned long long)gEvLast[i], 32);
-        usbSet(kEvPKeys[i], (unsigned long long)gEvLastP[i], 32);
-    }
-    usbSet("usb-irq-reg"'''
-PUBLISH_NEW = '''        usbSet(kEvKeys[i], (unsigned long long)gEvLast[i], 32);
-        usbSet(kEvPKeys[i], (unsigned long long)gEvLastP[i], 32);
-    }
-    usbSet("usb-gsnpsid", (unsigned long long)native_usb_stats[1], 32);
-    usbSet("usb-gver", (unsigned long long)(gGlobals.va ? gGlobals.va[0x1a0 / 4] : 0), 32);
-    usbSet("usb-xf-total", (unsigned long long)gXferTotal, 32);
-    usbSet("usb-cmd-total", (unsigned long long)gCmdTotal, 32);
-    for (unsigned i = 0; i < 8; ++i) {
-        usbSet(kXferKeys[i], (unsigned long long)gXfer[i], 32);
-        usbSet(kXferLenKeys[i], (unsigned long long)gXferLen[i], 32);
-        usbSet(kXferPtrKeys[i], (unsigned long long)gXferPtr[i], 32);
-    }
-    for (unsigned i = 0; i < 12; ++i) usbSet(kXhciInfoKeys[i], (unsigned long long)gXhciInfo[i], 32);
+NEW_GLOBALS = '''static uint32_t gXhciInfo[19], gXhciExtra[8], gSmmuInfo[13], gTr[4][4], gRtInfo[8], gDbInfo[4];
+static uint64_t gDbKickDq, gEp0LastDq;
+static uint32_t gDbForced, gEp0Pending, gEp0Stuck, gEp0Changes, gEp0Type, gEp0Cyc;
+static const char *const kXferKeys[8] = {"usb-xf0", "usb-xf1", "usb-xf2", "usb-xf3", "usb-xf4", "usb-xf5", "usb-xf6", "usb-xf7"};
+static const char *const kXferLenKeys[8] = {"usb-xl0", "usb-xl1", "usb-xl2", "usb-xl3", "usb-xl4", "usb-xl5", "usb-xl6", "usb-xl7"};
+static const char *const kXferPtrKeys[8] = {"usb-xp0", "usb-xp1", "usb-xp2", "usb-xp3", "usb-xp4", "usb-xp5", "usb-xp6", "usb-xp7"};
+static const char *const kXhciInfoKeys[19] = {"usb-xh-cap0", "usb-xh-hcs1", "usb-xh-hcc1", "usb-xh-dboff", "usb-xh-dcba", "usb-xh-dcbahi", "usb-xh-dcba0", "usb-xh-slot0", "usb-xh-slot1", "usb-xh-sctx0", "usb-xh-sctx1", "usb-xh-sctx2", "usb-xh-sctx3", "usb-xh-ep0state", "usb-xh-ep0info2", "usb-xh-ep0dqlo", "usb-xh-ep0dqhi", "usb-xh-ep0avg", "usb-xh-ep0max"};
+static const char *const kXhciExtraKeys[8] = {"usb-xh-usbcmd", "usb-xh-usbsts", "usb-xh-crcr", "usb-xh-crcrhi", "usb-xh-cfg", "usb-xh-trbtype", "usb-xh-trbcyc", "usb-xh-dqchange"};
+static const char *const kRtKeys[8] = {"usb-rt-mfindex", "usb-rt-iman", "usb-rt-imod", "usb-rt-erstsz", "usb-rt-erdplo", "usb-rt-erdphi", "usb-rt-erstbalo", "usb-rt-erstbahi"};
+static const char *const kDbKeys[4] = {"usb-db0", "usb-db1", "usb-db2", "usb-db3"};
+static const char *const kSmmuInfoKeys[13] = {"usb-sm-sctlr", "usb-sm-tcr", "usb-sm-tcr2", "usb-sm-ttbr0l", "usb-sm-ttbr0h", "usb-sm-fsr", "usb-sm-far", "usb-sm-fsynr0", "usb-sm-smr", "usb-sm-s2cr", "usb-sm-cbar", "usb-sm-cba2r", "usb-sm-mair0"};
+static const char *const kTrKeys[16] = {"usb-xh-tr0a", "usb-xh-tr0b", "usb-xh-tr0c", "usb-xh-tr0d", "usb-xh-tr1a", "usb-xh-tr1b", "usb-xh-tr1c", "usb-xh-tr1d", "usb-xh-tr2a", "usb-xh-tr2b", "usb-xh-tr2c", "usb-xh-tr2d", "usb-xh-tr3a", "usb-xh-tr3b", "usb-xh-tr3c", "usb-xh-tr3d"};'''
+
+OLD_PUB = '''    for (unsigned i = 0; i < 12; ++i) usbSet(kXhciInfoKeys[i], (unsigned long long)gXhciInfo[i], 32);
+    for (unsigned i = 0; i < 8; ++i) usbSet(kXhciExtraKeys[i], (unsigned long long)gXhciExtra[i], 32);'''
+NEW_PUB = '''    for (unsigned i = 0; i < 19; ++i) usbSet(kXhciInfoKeys[i], (unsigned long long)gXhciInfo[i], 32);
     for (unsigned i = 0; i < 8; ++i) usbSet(kXhciExtraKeys[i], (unsigned long long)gXhciExtra[i], 32);
-    for (unsigned i = 0; i < 13; ++i) usbSet(kSmmuInfoKeys[i], (unsigned long long)gSmmuInfo[i], 32);
-    for (unsigned i = 0; i < 16; ++i) usbSet(kTrKeys[i], (unsigned long long)gTr[i / 4][i % 4], 32);
-    usbSet("usb-qsgen", (unsigned long long)(gScratch.va ? gScratch.va[0x8 / 4] : 0), 32);
-    usbSet("usb-gltssm", (unsigned long long)(gGlobals.va ? gGlobals.va[0x164 / 4] : 0), 32);
-    usbSet("usb-gtxfifo", (unsigned long long)(gGlobals.va ? gGlobals.va[0xc30 / 4] : 0), 32);
-    usbSet("usb-grxfifo", (unsigned long long)(gGlobals.va ? gGlobals.va[0xc38 / 4] : 0), 32);
-    usbSet("usb-gevntcount", (unsigned long long)(gGlobals.va ? gGlobals.va[0x40c / 4] : 0), 32);
-    usbSet("usb-irq-reg"'''
+    for (unsigned i = 0; i < 8; ++i) usbSet(kRtKeys[i], (unsigned long long)gRtInfo[i], 32);
+    for (unsigned i = 0; i < 4; ++i) usbSet(kDbKeys[i], (unsigned long long)gDbInfo[i], 32);
+    usbSet("usb-db-forced", (unsigned long long)gDbForced, 32);
+    usbSet("usb-ep0-pending", (unsigned long long)gEp0Pending, 32);
+    usbSet("usb-ep0-stuck", (unsigned long long)gEp0Stuck, 32);
+    usbSet("usb-ep0-changes", (unsigned long long)gEp0Changes, 32);'''
 
-RING_OLD = '''        const uint32_t d3 = trb[3], d2 = trb[2];
-        const uint32_t type = (d3 >> 10) & 0x3fu, code = (d3 >> 24) & 0xffu, slot = d3 & 0xffu;
-        if (type == 32 || type == 33 || type == 34) {
-            ++gEvTotal;
-            if (code < 16) ++gEvCode[code];
-            for (unsigned i = 7; i > 0; --i) {gEvLast[i] = gEvLast[i - 1]; gEvLastP[i] = gEvLastP[i - 1];}
-            gEvLast[0] = (type << 24) | (code << 16) | slot; gEvLastP[0] = d2;
-        }'''
-RING_NEW = '''        const uint32_t d0 = trb[0], d3 = trb[3], d2 = trb[2];
-        const uint32_t type = (d3 >> 10) & 0x3fu, code = d2 >> 24, slot = d3 >> 24, ep = (d3 >> 16) & 0x3fu;
-        if (type == 32 || type == 33 || type == 34) {
-            ++gEvTotal;
-            if (code < 16) ++gEvCode[code];
-            for (unsigned i = 7; i > 0; --i) {gEvLast[i] = gEvLast[i - 1]; gEvLastP[i] = gEvLastP[i - 1];}
-            gEvLast[0] = (type << 24) | (code << 16) | (slot << 8) | ep; gEvLastP[0] = d2;
-        }
-        if (type == 32) {
-            ++gXferTotal;
-            for (unsigned i = 7; i > 0; --i) {gXfer[i] = gXfer[i - 1]; gXferLen[i] = gXferLen[i - 1]; gXferPtr[i] = gXferPtr[i - 1];}
-            gXfer[0] = (slot << 24) | (ep << 16) | code; gXferLen[0] = d2 & 0xffffffu; gXferPtr[0] = d0;
-        }
-        if (type == 33) ++gCmdTotal;'''
+# replace whole inspectXhci function
+text_probe = open(PATH, encoding='utf-8').read()
+start_marker = 'static void inspectXhci() {'
+end_marker = '\nstatic void inspectSmmu() {'
+a = text_probe.find(start_marker)
+b = text_probe.find(end_marker, a)
+assert a >= 0 and b > a, 'inspectXhci markers missing'
 
-INSPECT = '''
-// build T: what the system driver put in slot 1, at the context sizes the controller advertises. Thread context only.
-static Region gDcba, gDevCtx, gTrRing;
-static uint64_t gDcbaPa, gDevCtxPa, gTrPa;
-static bool mapRam(Region &r, uint64_t pa, uint64_t bytes) {
-    IODeviceMemory *d = IODeviceMemory::withRange(pa, bytes);
-    r.map = d ? d->map(kIOMapAnywhere) : nullptr;
-    OSSafeReleaseNULL(d);
-    r.va = r.map ? reinterpret_cast<volatile uint32_t *>(r.map->getVirtualAddress()) : nullptr;
-    return r.va != nullptr;
-}
-static void inspectXhci() {
+NEW_INSPECT = r'''static void inspectXhci() {
+    gEp0Pending = 0;
+    for (unsigned i = 0; i < 19; ++i) gXhciInfo[i] = 0;
+    for (unsigned i = 0; i < 8; ++i) gRtInfo[i] = 0;
+    for (unsigned i = 0; i < 4; ++i) gDbInfo[i] = 0;
     if (!gXhciRegs.va) return;
     const volatile uint32_t *cap = gXhciRegs.va;
     if (!cap[0]) return;
@@ -97,14 +67,28 @@ static void inspectXhci() {
     if (!dcbaap) return;
     const uint32_t csz = (gXhciInfo[2] >> 2) & 1u;                 // HCCPARAMS1.CSZ: context size 64 without it
     const uint32_t ep0off = 32 + csz * 32;                         // slot context, then endpoint 0 context
+    if (!gXhciRt.va && !mapRegion(gXhciRt, kCore, 0x4000)) return;
+    const uint32_t clen = gXhciRt.va[0] & 0xffu;
+    const uint32_t rtsoff = gXhciRt.va[0x18 / 4] & ~0x1fu;
+    const uint32_t dboff = gXhciRt.va[0x14 / 4] & ~0x1fu;
+    if (rtsoff >= 0x20 && rtsoff <= 0x3f00 && clen + 0x400 <= 0x4000) {
+        const volatile uint32_t *rt = reinterpret_cast<const volatile uint32_t *>(reinterpret_cast<const volatile uint8_t *>(gXhciRt.va) + rtsoff);
+        gRtInfo[0] = rt[0 / 4]; gRtInfo[1] = rt[0x20 / 4]; gRtInfo[2] = rt[0x24 / 4]; gRtInfo[3] = rt[0x28 / 4];
+        gRtInfo[4] = rt[0x38 / 4]; gRtInfo[5] = rt[0x3c / 4]; gRtInfo[6] = rt[0x30 / 4]; gRtInfo[7] = rt[0x34 / 4];
+    }
+    if (dboff >= 0x20 && dboff <= 0x3fe0) {
+        gDbInfo[0] = gXhciRt.va[(dboff + 0) / 4]; gDbInfo[1] = gXhciRt.va[(dboff + 4) / 4];
+        gDbInfo[2] = gXhciRt.va[(dboff + 8) / 4]; gDbInfo[3] = gXhciRt.va[(dboff + 12) / 4];
+    }
     const uint64_t dp = dcbaap & ~0xfffull;
     if (dp != gDcbaPa) {
         if (gDcba.map) {gDcba.map->release(); gDcba.map = nullptr; gDcba.va = nullptr;}
         if (!mapRam(gDcba, dp, 0x1000)) {gDcbaPa = 0; return;}
         gDcbaPa = dp;
     }
+    gXhciInfo[6] = gDcba.va[0];
     const uint64_t slot = reinterpret_cast<const volatile uint64_t *>(gDcba.va)[1];
-    gXhciInfo[6] = (uint32_t)slot; gXhciInfo[7] = (uint32_t)(slot >> 32);
+    gXhciInfo[7] = (uint32_t)slot; gXhciInfo[8] = (uint32_t)(slot >> 32);
     if (!slot) return;
     const uint64_t sp = slot & ~0xfffull;
     const uint32_t so = (uint32_t)(slot & 0xfffu);
@@ -115,12 +99,11 @@ static void inspectXhci() {
     }
     if (!gDevCtx.va || so > 0x1000 - 0x100) return;
     const volatile uint32_t *ctx = reinterpret_cast<const volatile uint32_t *>(reinterpret_cast<const volatile uint8_t *>(gDevCtx.va) + so);
-    gXhciInfo[8] = ctx[0]; gXhciInfo[9] = ctx[1]; gXhciInfo[10] = ctx[3];
+    gXhciInfo[9] = ctx[0]; gXhciInfo[10] = ctx[1]; gXhciInfo[11] = ctx[2]; gXhciInfo[12] = ctx[3];
     const volatile uint32_t *ep = ctx + ep0off / 4;
-    gXhciInfo[11] = ep[0];
-    gXhciExtra[5] = ep[1]; gXhciExtra[6] = ep[2];
+    gXhciInfo[13] = ep[0]; gXhciInfo[14] = ep[1]; gXhciInfo[15] = ep[2]; gXhciInfo[16] = ep[3];
+    gXhciInfo[17] = ep[4]; gXhciInfo[18] = ep[5];
     const uint32_t dqlo = ep[2], dqhi = ep[3];
-    gXhciExtra[7] = ep[4];
     const uint64_t dq = ((uint64_t)dqhi << 32) | (dqlo & ~0xfu);
     if (!dq) return;
     const uint64_t tp = dq & ~0xfffull;
@@ -133,43 +116,36 @@ static void inspectXhci() {
     if (!gTrRing.va || to > 0x1000 - 64) return;
     const volatile uint32_t *ring = reinterpret_cast<const volatile uint32_t *>(reinterpret_cast<const volatile uint8_t *>(gTrRing.va) + to);
     for (unsigned i = 0; i < 4; ++i) for (unsigned w = 0; w < 4; ++w) gTr[i][w] = ring[i * 4 + w];
-}'''
-
-SMMU_INSPECT = '''
-static void inspectSmmu() {
-    for (unsigned i = 0; i < 13; ++i) gSmmuInfo[i] = 0;
-    if (!gSmmu.va || !gSmmuPages) return;
-    const unsigned slot = native_usb_stats[7] & 0xffffu, bank = native_usb_stats[7] >> 16;
-    if (slot > 127 || bank >= gSmmuPages) return;
-    const volatile uint32_t *cb = gSmmu.va + (gSmmuPages + bank) * 1024;
-    gSmmuInfo[0] = cb[0 / 4]; gSmmuInfo[1] = cb[0x30 / 4]; gSmmuInfo[2] = cb[0x10 / 4];
-    gSmmuInfo[3] = cb[0x20 / 4]; gSmmuInfo[4] = cb[0x24 / 4]; gSmmuInfo[5] = cb[0x58 / 4];
-    gSmmuInfo[6] = cb[0x60 / 4]; gSmmuInfo[7] = cb[0x68 / 4]; gSmmuInfo[8] = gSmmu.va[(0x800 + 4 * slot) / 4];
-    gSmmuInfo[9] = gSmmu.va[(0xc00 + 4 * slot) / 4]; gSmmuInfo[10] = gSmmu.va[(0x1000 + 4 * bank) / 4];
-    gSmmuInfo[11] = gSmmu.va[(0x1800 + 4 * bank) / 4]; gSmmuInfo[12] = cb[0x38 / 4];
+    gEp0Type = (gTr[0][3] >> 10) & 0x3fu;
+    gEp0Cyc = gTr[0][3] & 1u;
+    gXhciExtra[5] = gEp0Type; gXhciExtra[6] = gEp0Cyc;
+    if (dq != gEp0LastDq) { gEp0LastDq = dq; ++gEp0Changes; gEp0Stuck = 0; }
+    gXhciExtra[7] = gEp0Changes;
+    if (gEp0Type != 6 && gEp0Cyc == (dqlo & 1u)) {
+        gEp0Pending = 1;
+        ++gEp0Stuck;
+        if (dq != gDbKickDq || (gEp0Stuck % 3u) == 0u) {
+            if (gXhciRt.va && dboff >= 0x20 && dboff <= 0x3fe0) {
+                volatile uint32_t *db = reinterpret_cast<volatile uint32_t *>(reinterpret_cast<volatile uint8_t *>(gXhciRt.va) + dboff);
+                db[1] = 1u;
+                barrier();
+                ++gDbForced;
+                gDbKickDq = dq;
+            }
+        }
+    } else {
+        gEp0Stuck = 0;
+        gDbKickDq = 0;
+    }
 }
-void hostStats() {'''
-
-EDITS = [
-    (GLOBALS_ANCHOR, GLOBALS_ADD),
-    (PUBLISH_ANCHOR, PUBLISH_NEW),
-    (RING_OLD, RING_NEW),
-    ('void hostStats() {', INSPECT + SMMU_INSPECT),
-    ('    OSSafeReleaseNULL(devices); OSSafeReleaseNULL(match);\n}', '    OSSafeReleaseNULL(devices); OSSafeReleaseNULL(match);\n    inspectXhci();\n    inspectSmmu();\n}'),
-    ('''        vbusOverride(false);
-        *dctl = (*dctl & ~((1u << 31) | (0xfu << 5))) | (1u << 30);''',
-     '''        vbusOverride(false);
-        // build T: OnePlus hostSwitch selects the UTMI as the PIPE clock unless QSCRATCH 0x8 already has bits 0|3.
-        if (gScratch.va && (gScratch.va[0x8 / 4] & 9u) != 9u) selectUtmiClock();
-        *dctl = (*dctl & ~((1u << 31) | (0xfu << 5))) | (1u << 30);'''),
-]
-
-text = open(PATH, encoding='utf-8').read()
-for old, new in EDITS:
+'''
+text_probe = text_probe[:a] + NEW_INSPECT + text_probe[b:]
+open(PATH, 'w', encoding='utf-8', newline='').write(text_probe)
+text = text_probe
+for old, new in ((OLD_GLOBALS, NEW_GLOBALS), (OLD_PUB, NEW_PUB)):
     n = text.count(old)
     if n != 1:
-        print('anchor count', n, repr(old[:70]))
-        sys.exit(1)
+        print('anchor count', n, repr(old[:70])); sys.exit(1)
     text = text.replace(old, new)
 open(PATH, 'w', encoding='utf-8', newline='').write(text)
-print('applied', len(EDITS), 'edits to', PATH)
+print('build U edits applied to', PATH)
