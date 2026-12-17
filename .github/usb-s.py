@@ -496,3 +496,52 @@ for _wo, _wn in ((W_OLD_ERRATA, W_NEW_ERRATA), (W_OLD_GD, W_NEW_GD), (W_OLD_GB, 
     text = text.replace(_wo, _wn)
 open(PATH, 'w', encoding='utf-8', newline='').write(text)
 print('build W edits applied to', PATH)
+
+# ---- build Y (2026-12-17): restore build K setCoreRole and vbusOverride placement ----
+"""build Y: restore build K setCoreRole + vbusOverride placement in enterRole over build X source."""
+import sys
+ROOT = sys.argv[1] if len(sys.argv) > 1 else "device"
+PATH = ROOT + "/drivers/QcomDwc3/QcomDwc3.cpp"
+text = open(PATH, encoding="utf-8", newline="").read()
+start = text.find("// __dwc3_set_mode")
+end = text.find("// qmp_combo_typec_switch_set")
+if start < 0 or end < 0 or end <= start:
+    print("build Y restore: anchors not found", start, end); sys.exit(1)
+KBLOCK = r"""// __dwc3_set_mode: a core soft reset between the roles, then the port capability.
+void setCoreRole(int role) {
+    if (gCoreRole == role) return;
+    volatile uint32_t *gctl = gGlobals.va + 0x110 / 4;
+    QcomDwc3Nub::route(nullptr);
+    *gctl = *gctl | 1u << 11;
+    barrier();
+    IOSleep(100);
+    *gctl = *gctl & ~(1u << 11);
+    barrier();
+    *gctl = (*gctl & ~(3u << 12)) | (role == kRoleHost ? 1u : 2u) << 12;
+    barrier();
+    if (role == kRoleHost) {
+        // What a stock host initialisation writes on this core and we never did: the core's own event interrupt masked so only
+        // the xHCI line drives the driver, the non-terminating retry on an IN transaction error, the high-speed resume op mode,
+        // and no RAM clock gating on a DWC_usb31 2.00a (a CSR read during the gating times out, STAR 4846132).
+        gGlobals.va[0x408 / 4] = gGlobals.va[0x408 / 4] | (1u << 31);
+        gGlobals.va[0x12c / 4] = gGlobals.va[0x12c / 4] | (1u << 14);
+        gGlobals.va[0x11c / 4] = gGlobals.va[0x11c / 4] | (1u << 10);
+        if ((gGlobals.va[0x120 / 4] >> 16) == 0x3331u && gGlobals.va[0x1a0 / 4] >= 0x3230302au) *gctl = *gctl & ~(1u << 0);
+        barrier();
+    }
+    // snps,dis_u2_susphy_quirk, snps,dis_enblslpm_quirk, as in the device reset.
+    gGlobals.va[0x200 / 4] = gGlobals.va[0x200 / 4] & ~(1u << 6 | 1u << 8);
+    gGlobals.va[0x2c0 / 4] = gGlobals.va[0x2c0 / 4] & ~(1u << 17);
+    barrier();
+    gCoreRole = role;
+    gDeviceStackAllowed = role == kRoleDevice;
+    repeater(false, role == kRoleHost);
+}
+"""
+text = text[:start] + KBLOCK + text[end:]
+needle = "    if (role == kRoleHost) {\n        enterHost();"
+if text.count(needle) != 1:
+    print("build Y restore: enterRole anchor count", text.count(needle)); sys.exit(1)
+text = text.replace(needle, "    if (role == kRoleHost) {\n        vbusOverride(false);\n        enterHost();")
+open(PATH, "w", encoding="utf-8", newline="").write(text)
+print("build Y restore applied to", PATH)
