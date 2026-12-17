@@ -446,3 +446,53 @@ for old, new in ((OLD_PRIMARY, NEW_PRIMARY), (OLD_UNREG, NEW_UNREG), (OLD_DB, NE
     text = text.replace(old, new)
 open(PATH, 'w', encoding='utf-8', newline='').write(text)
 print('build V2 edits applied to', PATH)
+
+# === build W layer ===
+# Stock Xiaomi Usb30InitHost host register values (Project-SunUEFI PianoUsbHost) plus EP0 data-buffer readback.
+import sys as _wsys
+text = open(PATH, encoding='utf-8').read()
+
+W_OLD_ERRATA = '''        if (ip == 0x3331u && ver == 0x3230302au) *gctl = *gctl & ~(1u << 0);
+        barrier();'''
+W_NEW_ERRATA = '''        // build W: stock Xiaomi Usb30InitHost host values - GUCTL1 bits21-22 = 3, GSBUSCFG1|=0x1e00,
+        // GRXTHRCFG|=0x04630000, GCTL.DSBLCLKGTNG. These are the values the stock UEFI leaves in the core for host mode.
+        gGlobals.va[0x11c / 4] = gGlobals.va[0x11c / 4] | (1u << 22);
+        gGlobals.va[0x104 / 4] = gGlobals.va[0x104 / 4] | 0x1e00u;
+        gGlobals.va[0x10c / 4] = gGlobals.va[0x10c / 4] | 0x04630000u;
+        *gctl = *gctl | (1u << 0);
+        barrier();'''
+W_OLD_GD = 'static Region gDcba, gDevCtx, gTrRing;'
+W_NEW_GD = 'static Region gDcba, gDevCtx, gTrRing, gEp0Buf;'
+W_OLD_GB = 'static uint64_t gDbKickDq, gEp0LastDq;'
+W_NEW_GB = '''static uint64_t gDbKickDq, gEp0LastDq, gEp0BufPa;
+static uint32_t gEp0Data[4];
+static const char *const kEp0DataKeys[4] = {"usb-ep0d0", "usb-ep0d1", "usb-ep0d2", "usb-ep0d3"};'''
+W_OLD_PB = '    usbSet("usb-ep0-changes", (unsigned long long)gEp0Changes, 32);'
+W_NEW_PB = '''    usbSet("usb-ep0-changes", (unsigned long long)gEp0Changes, 32);
+    for (unsigned i = 0; i < 4; ++i) usbSet(kEp0DataKeys[i], (unsigned long long)gEp0Data[i], 32);'''
+W_OLD_TR = '''    for (unsigned i = 0; i < 4; ++i) for (unsigned w = 0; w < 4; ++w) gTr[i][w] = ring[i * 4 + w];'''
+W_NEW_TR = W_OLD_TR + '''
+    // build W: if the queued TD's data TRB points anywhere, read its 16 bytes back so we can see whether the controller
+    // wrote the descriptor into the caller's buffer.
+    for (unsigned i = 0; i < 4; ++i) gEp0Data[i] = 0;
+    if (((ring[7] >> 10) & 0x3fu) == 3u) {
+        const uint64_t bp = ((uint64_t)ring[5] << 32) | ring[4];
+        const uint64_t bpage = bp & ~0xfffull;
+        if (bpage && bpage != gEp0BufPa) {
+            if (gEp0Buf.map) {gEp0Buf.map->release(); gEp0Buf.map = nullptr; gEp0Buf.va = nullptr;}
+            if (!mapRam(gEp0Buf, bpage, 0x1000)) {gEp0BufPa = 0;} else gEp0BufPa = bpage;
+        }
+        if (gEp0Buf.va) {
+            const uint32_t bo = (uint32_t)(bp & 0xfffu);
+            if (bo <= 0x1000 - 16)
+                for (unsigned i = 0; i < 4; ++i) gEp0Data[i] = gEp0Buf.va[(bo / 4) + i];
+        }
+    }'''
+
+for _wo, _wn in ((W_OLD_ERRATA, W_NEW_ERRATA), (W_OLD_GD, W_NEW_GD), (W_OLD_GB, W_NEW_GB), (W_OLD_PB, W_NEW_PB), (W_OLD_TR, W_NEW_TR)):
+    n = text.count(_wo)
+    if n != 1:
+        print('build W anchor count', n, repr(_wo[:60])); _wsys.exit(1)
+    text = text.replace(_wo, _wn)
+open(PATH, 'w', encoding='utf-8', newline='').write(text)
+print('build W edits applied to', PATH)
