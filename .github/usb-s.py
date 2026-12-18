@@ -545,3 +545,29 @@ if text.count(needle) != 1:
 text = text.replace(needle, "    if (role == kRoleHost) {\n        vbusOverride(false);\n        enterHost();")
 open(PATH, "w", encoding="utf-8", newline="").write(text)
 print("build Y restore applied to", PATH)
+
+
+# === build Z layer ===
+# build Z: the build W EP0 data readback left a kernel CPU mapping of the caller's USB request buffer in
+# gEp0Buf. When enumeration failed, IOUSBHostDevice freed that buffer while the mapping was still present,
+# and pmap_recycle_page called pmap_assert_free (pmap.c). Map only for the 16-byte readback and release at once.
+import sys as _zsys
+Z_OLD = '''        if (gEp0Buf.va) {
+            const uint32_t bo = (uint32_t)(bp & 0xfffu);
+            if (bo <= 0x1000 - 16)
+                for (unsigned i = 0; i < 4; ++i) gEp0Data[i] = gEp0Buf.va[(bo / 4) + i];
+        }'''
+Z_NEW = '''        if (gEp0Buf.va) {
+            const uint32_t bo = (uint32_t)(bp & 0xfffu);
+            if (bo <= 0x1000 - 16)
+                for (unsigned i = 0; i < 4; ++i) gEp0Data[i] = gEp0Buf.va[(bo / 4) + i];
+        }
+        // build Z: never retain a mapping of the caller-owned transfer buffer across calls.
+        if (gEp0Buf.map) {gEp0Buf.map->release(); gEp0Buf.map = nullptr; gEp0Buf.va = nullptr;}
+        gEp0BufPa = 0;'''
+_z = text.count(Z_OLD)
+if _z != 1:
+    print('build Z anchor count', _z); _zsys.exit(1)
+text = text.replace(Z_OLD, Z_NEW)
+open(PATH, 'w', encoding='utf-8', newline='').write(text)
+print('build Z ep0 readback mapping release applied to', PATH)
