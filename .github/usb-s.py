@@ -589,3 +589,72 @@ for old_aa, new_aa, label_aa in ((NEW_PRIMARY, OLD_PRIMARY, "primary"), (NEW_UNR
     text_aa = text_aa.replace(old_aa, new_aa, 1)
 open(PATH, "w", encoding="utf-8", newline="").write(text_aa)
 print("build AA deferred IRQ delivery reverted to direct primary; unconditional reset and temporary-map fixes retained")
+
+# === build AB layer: read-only PMIC VBUS and Type-C probe (no PMIC writes) ===
+# The stock Linux driver explicitly enables the PMIC's VBUS boost on host role; macOS currently only asks UCSI
+# for source power. This layer only reads both known PM8550B and PM8150B register layouts and PMIC Type-C
+# status so the real register layout and power state are known before enabling anything.
+import sys as _vbsys
+text_vb = open(PATH, encoding="utf-8").read()
+VB_ANCHOR = '''void hostStats() {
+    if (gCoreRole != kRoleHost) return;
+'''
+if text_vb.count(VB_ANCHOR) != 1:
+    print('build AB hostStats anchor count', text_vb.count(VB_ANCHOR)); _vbsys.exit(1)
+VB_CODE = r'''// build AB: read-only SPMI probe of PM8550B (SID 7 periph 0x27 VBUS, 0x2b Type-C). No PMIC writes here.
+static uint32_t gVbProbe[16];
+static uint32_t gVbTicks;
+static const char *const kVbProbeKeys[16] = {
+    "usb-vb-apid", "usb-vb-own", "usb-tc-apid", "usb-tc-own",
+    "usb-vb40", "usb-vb50", "usb-vb52", "usb-vb53", "usb-vb56",
+    "usb-tc0b", "usb-tc44", "usb-tc46", "usb-tc50", "usb-tc5e",
+    "usb-vb-ticks", "usb-vb-readok"};
+static void probeVbus() {
+    for (unsigned i = 0; i < 16; ++i) gVbProbe[i] = 0xffffffffu;
+    gVbProbe[14] = ++gVbTicks;
+    Region core = {}, cnfg = {}, obs = {}, chn = {};
+    int vb = -1, vbOwner = -1, tc = -1, tcOwner = -1;
+    if (mapRegion(core, 0xc400000, 0x3000) && mapRegion(cnfg, 0xc42d000, 0x4000)) {
+        const uint32_t count = core.va[0x4 / 4] & 0x7ffu;
+        for (uint32_t i = 0; i < count && i < 1024; ++i) {
+            const uint32_t map = core.va[(0x2000 + 4 * i) / 4];
+            const uint32_t ppid = (map >> 8) & 0xfffu;
+            const int owner = (int)(cnfg.va[i] & 7u);
+            if (ppid != 0x727u && ppid != 0x72bu) continue;
+            if (ppid == 0x727u && (vb < 0 || (owner == 0 && vbOwner != 0))) { vb = (int)i; vbOwner = owner; }
+            if (ppid == 0x72bu && (tc < 0 || (owner == 0 && tcOwner != 0))) { tc = (int)i; tcOwner = owner; }
+        }
+    }
+    if (vb >= 0) { gVbProbe[0] = (uint32_t)vb; gVbProbe[1] = (uint32_t)vbOwner; }
+    if (tc >= 0) { gVbProbe[2] = (uint32_t)tc; gVbProbe[3] = (uint32_t)tcOwner; }
+    const int hi = vb > tc ? vb : tc;
+    if (hi >= 0 && mapRegion(obs, 0xc440000, 0x20ull * (uint32_t)(hi + 1)) &&
+        mapRegion(chn, 0xc500000, 0x1000ull * (uint32_t)(hi + 1))) {
+        Spmi s = {core.va, cnfg.va, obs.va, chn.va, 0, 0, -1};
+        uint8_t v = 0; uint32_t ok = 0;
+        if (vb >= 0) {
+            s.apid = vb;
+            const uint8_t regs[5] = {0x40, 0x50, 0x52, 0x53, 0x56};
+            for (unsigned r = 0; r < 5; ++r) if (spmiRead(s, regs[r], &v)) { gVbProbe[4 + r] = v; ok |= 1u << r; }
+        }
+        if (tc >= 0) {
+            s.apid = tc;
+            const uint8_t regs[5] = {0x0b, 0x44, 0x46, 0x50, 0x5e};
+            for (unsigned r = 0; r < 5; ++r) if (spmiRead(s, regs[r], &v)) { gVbProbe[9 + r] = v; ok |= 1u << (8 + r); }
+        }
+        gVbProbe[15] = ok;
+    }
+    if (core.map) core.map->release();
+    if (cnfg.map) cnfg.map->release();
+    if (obs.map) obs.map->release();
+    if (chn.map) chn.map->release();
+    for (unsigned i = 0; i < 16; ++i) usbSet(kVbProbeKeys[i], gVbProbe[i], 32);
+}
+'''
+VB_ANCHOR2 = '''void hostStats() {
+    if (gCoreRole != kRoleHost) return;
+    probeVbus();
+'''
+text_vb = text_vb.replace(VB_ANCHOR, VB_CODE + VB_ANCHOR2, 1)
+open(PATH, 'w', encoding='utf-8', newline='').write(text_vb)
+print('build AB read-only PMIC VBUS and Type-C probe applied to', PATH)
