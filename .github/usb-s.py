@@ -547,27 +547,33 @@ open(PATH, "w", encoding="utf-8", newline="").write(text)
 print("build Y restore applied to", PATH)
 
 
+
 # === build Z layer ===
-# build Z: the build W EP0 data readback left a kernel CPU mapping of the caller's USB request buffer in
-# gEp0Buf. When enumeration failed, IOUSBHostDevice freed that buffer while the mapping was still present,
-# and pmap_recycle_page called pmap_assert_free (pmap.c). Map only for the 16-byte readback and release at once.
+# build Z: every diagnostic mapping of memory owned by Apple's USB stack is released at the end of each inspect.
+# Build W's EP0 data readback kept a kernel CPU mapping of the caller's request buffer (and the older
+# diagnostic maps of the DCBAA/device-context/transfer-ring could also outlive a failed enumeration).
+# When IOUSBHostDevice is terminated after the descriptor timeout, those pages are freed while still mapped
+# and pmap_recycle_page calls pmap_assert_free (pmap.c). Map only while copying the diagnostic fields, then
+# release. The next inspect remaps fresh pages.
 import sys as _zsys
-Z_OLD = '''        if (gEp0Buf.va) {
-            const uint32_t bo = (uint32_t)(bp & 0xfffu);
-            if (bo <= 0x1000 - 16)
-                for (unsigned i = 0; i < 4; ++i) gEp0Data[i] = gEp0Buf.va[(bo / 4) + i];
-        }'''
-Z_NEW = '''        if (gEp0Buf.va) {
-            const uint32_t bo = (uint32_t)(bp & 0xfffu);
-            if (bo <= 0x1000 - 16)
-                for (unsigned i = 0; i < 4; ++i) gEp0Data[i] = gEp0Buf.va[(bo / 4) + i];
-        }
-        // build Z: never retain a mapping of the caller-owned transfer buffer across calls.
-        if (gEp0Buf.map) {gEp0Buf.map->release(); gEp0Buf.map = nullptr; gEp0Buf.va = nullptr;}
-        gEp0BufPa = 0;'''
-_z = text.count(Z_OLD)
-if _z != 1:
-    print('build Z anchor count', _z); _zsys.exit(1)
-text = text.replace(Z_OLD, Z_NEW)
+_zstart = 'static void inspectXhci() {'
+if text.count(_zstart) != 1:
+    print('build Z inspectXhci anchor count', text.count(_zstart)); _zsys.exit(1)
+text = text.replace(_zstart, 'static void inspectXhciOnce() {', 1)
+Z_END = 'static void inspectSmmu() {'
+if text.count(Z_END) != 1:
+    print('build Z inspectSmmu anchor count', text.count(Z_END)); _zsys.exit(1)
+Z_WRAP = '''// build Z: temporary diagnostic mappings only; never leave a kernel mapping of Apple-owned USB buffers behind.
+static void inspectXhci() {
+    inspectXhciOnce();
+    if (gDcba.map) {gDcba.map->release(); gDcba.map = nullptr; gDcba.va = nullptr;}
+    if (gDevCtx.map) {gDevCtx.map->release(); gDevCtx.map = nullptr; gDevCtx.va = nullptr;}
+    if (gTrRing.map) {gTrRing.map->release(); gTrRing.map = nullptr; gTrRing.va = nullptr;}
+    if (gEp0Buf.map) {gEp0Buf.map->release(); gEp0Buf.map = nullptr; gEp0Buf.va = nullptr;}
+    gDcbaPa = 0; gDevCtxPa = 0; gTrPa = 0; gEp0BufPa = 0;
+}
+
+'''
+text = text.replace(Z_END, Z_WRAP + Z_END, 1)
 open(PATH, 'w', encoding='utf-8', newline='').write(text)
-print('build Z ep0 readback mapping release applied to', PATH)
+print('build Z temporary diagnostic mappings applied to', PATH)
