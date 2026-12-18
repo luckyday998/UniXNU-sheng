@@ -577,19 +577,6 @@ static void inspectXhci() {
 text = text.replace(Z_END, Z_WRAP + Z_END, 1)
 open(PATH, 'w', encoding='utf-8', newline='').write(text)
 print('build Z temporary diagnostic mappings applied to', PATH)
-
-# === build AA layer ===
-# Revert build V deferred IRQ delivery: build K (which reached Address Device) sent the xHCI event source directly,
-# and build Z now eliminates the panic while still showing command-ring timeouts. Re-test that earlier delivery model.
-import sys as _aasys
-text_aa = open(PATH, encoding="utf-8").read()
-for old_aa, new_aa, label_aa in ((NEW_PRIMARY, OLD_PRIMARY, "primary"), (NEW_UNREG, OLD_UNREG, "unregister")):
-    if text_aa.count(old_aa) != 1:
-        print("build AA anchor count", label_aa, text_aa.count(old_aa)); _aasys.exit(1)
-    text_aa = text_aa.replace(old_aa, new_aa, 1)
-open(PATH, "w", encoding="utf-8", newline="").write(text_aa)
-print("build AA deferred IRQ delivery reverted to direct primary; unconditional reset and temporary-map fixes retained")
-
 # === build AB layer: read-only PMIC VBUS and Type-C probe (no PMIC writes) ===
 # The stock Linux driver explicitly enables the PMIC's VBUS boost on host role; macOS currently only asks UCSI
 # for source power. This layer only reads both known PM8550B and PM8150B register layouts and PMIC Type-C
