@@ -538,13 +538,13 @@ void setCoreRole(int role) {
         gGlobals.va[0x104 / 4] = gGlobals.va[0x104 / 4] | 0x1e00u;
         gGlobals.va[0x10c / 4] = gGlobals.va[0x10c / 4] | 0x04630000u;
         *gctl = *gctl | (1u << 0);
-        // build AI: the rest of Sheng Android's dwc3_otg_start_host() programming, which the minimal host path skipped.
-        // SPRSCTRLTRANSEN schedules control-transfer phases sparsely; GUCTL1 bit8 is the host L1 suspend threshold;
-        // the board keeps the PHYs clocked in host mode (GUSB2PHYCFG SUSPHY|ENBLSLPM, GUSB3PIPECTL SUSPHY).
+        // build AK: keep the AI sparse control-transfer and host L1 settings, but restore the board-quirk
+        // state of the PHY suspend/sleep controls. With these bits active the root port fell to U3 before
+        // EP0 completed. An attached-device power hold now keeps the port active independently of them.
         gGlobals.va[0x12c / 4] = gGlobals.va[0x12c / 4] | (1u << 17);
         gGlobals.va[0x11c / 4] = gGlobals.va[0x11c / 4] | (1u << 8);
-        gGlobals.va[0x200 / 4] = gGlobals.va[0x200 / 4] | (1u << 6) | (1u << 8);
-        gGlobals.va[0x2c0 / 4] = gGlobals.va[0x2c0 / 4] | (1u << 17);
+        gGlobals.va[0x200 / 4] = gGlobals.va[0x200 / 4] & ~((1u << 6) | (1u << 8));
+        gGlobals.va[0x2c0 / 4] = gGlobals.va[0x2c0 / 4] & ~(1u << 17);
         barrier();
     } else {
         // Keep the verified device-mode PHY setup unchanged.
