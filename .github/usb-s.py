@@ -596,3 +596,21 @@ static void inspectXhci() {
 text = text.replace(Z_END, Z_WRAP + Z_END, 1)
 open(PATH, 'w', encoding='utf-8', newline='').write(text)
 print('build Z temporary diagnostic mappings applied to', PATH)
+
+
+# === build AL layer ===
+import sys as _alsys
+_al_pairs = [
+    ("class QcomDwc3Xhci : public AppleUSBXHCI {", "static Region gXhciRt;\nstatic uint32_t gDbCalls, gDbFlushes;\nclass QcomDwc3Xhci : public AppleUSBXHCI {"),
+    ("static Region gXhciRt, gEvSeg, gEvRing;", "static Region gEvSeg, gEvRing;"),
+    ("        at[0] = (uint32_t)value;\n        barrier();\n    }\n};\nOSDefineMetaClassAndStructors(QcomDwc3Xhci, AppleUSBXHCI)", "        at[0] = (uint32_t)value;\n        barrier();\n    }\n    // build AL: keep the posted doorbell write ordered and read it back, as Uke's host trace does.\n    IOReturn ringDoorbell(uint32_t slot, uint32_t target) override {\n        __asm__ volatile(\"dmb oshst\" ::: \"memory\");\n        const IOReturn result = AppleUSBXHCI::ringDoorbell(slot, target);\n        ++gDbCalls;\n        if (result == kIOReturnSuccess) {\n            if (!gXhciRt.va && !mapRegion(gXhciRt, kCore, 0x4000)) return result;\n            const volatile uint32_t *rt = gXhciRt.va;\n            if (rt) {\n                const uint32_t base = rt[0x14 / 4] & ~3u;\n                const uint32_t slots = rt[1] & 0xffu;\n                if (slot <= slots && base >= 0x20 && base <= 0x7ffcu - slot * 4u) {\n                    (void)rt[base / 4 + slot];\n                    ++gDbFlushes;\n                }\n            }\n        }\n        return result;\n    }\n};\nOSDefineMetaClassAndStructors(QcomDwc3Xhci, AppleUSBXHCI)"),
+    ("    usbSet(\"usb-db-forced\", (unsigned long long)gDbForced, 32);", "    usbSet(\"usb-db-forced\", (unsigned long long)gDbForced, 32);\n    usbSet(\"usb-db-calls\", (unsigned long long)gDbCalls, 32);\n    usbSet(\"usb-db-flushes\", (unsigned long long)gDbFlushes, 32);"),
+    ("    if (gEp0Type != 6 && gEp0Cyc == (dqlo & 1u)) {\n        gEp0Pending = 1;\n        ++gEp0Stuck;\n        if (dq != gDbKickDq || (gEp0Stuck % 3u) == 0u) {\n            if (gXhciRt.va && dboff >= 0x20 && dboff <= 0x3fe0) {\n                volatile uint32_t *db = reinterpret_cast<volatile uint32_t *>(reinterpret_cast<volatile uint8_t *>(gXhciRt.va) + dboff);\n                db[1] = 1u;\n                barrier();\n                (void)db[1];\n                ++gDbForced;\n                gDbKickDq = dq;\n            }\n        }\n    } else {\n        gEp0Stuck = 0;\n        gDbKickDq = 0;\n    }", "    if (gEp0Type != 6 && gEp0Cyc == (dqlo & 1u)) {\n        gEp0Pending = 1;\n        ++gEp0Stuck;\n        // build AL: do not ring EP0 from the diagnostics; only the stack's own doorbell is allowed.\n    } else {\n        gEp0Stuck = 0;\n        gDbKickDq = 0;\n    }"),
+]
+for _alo, _aln in _al_pairs:
+    _alc = text.count(_alo)
+    if _alc != 1:
+        print("build AL anchor count", _alc, repr(_alo[:80])); _alsys.exit(1)
+    text = text.replace(_alo, _aln)
+open(PATH, "w", encoding="utf-8", newline="").write(text)
+print("build AL doorbell flush and no diagnostic kick applied to", PATH)
