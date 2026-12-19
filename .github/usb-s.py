@@ -526,7 +526,18 @@ void setCoreRole(int role) {
         gGlobals.va[0x408 / 4] = gGlobals.va[0x408 / 4] | (1u << 31);
         gGlobals.va[0x12c / 4] = gGlobals.va[0x12c / 4] | (1u << 14);
         gGlobals.va[0x11c / 4] = gGlobals.va[0x11c / 4] | (1u << 10);
-        if ((gGlobals.va[0x120 / 4] >> 16) == 0x3331u && gGlobals.va[0x1a0 / 4] >= 0x3230302au) *gctl = *gctl & ~(1u << 0);
+        // build AG: restore the DWC_usb31 host errata and Xiaomi's stock host-initialisation values which
+        // build Y accidentally replaced with the older K block. The errata need IP_GAP_ADD_ON=1 in GUCTL1
+        // for DWC_usb31 1.70a and later; the stock Xiaomi host init uses the field value 3 (bits 21-22).
+        if ((gGlobals.va[0x120 / 4] >> 16) == 0x3331u && gGlobals.va[0x1a0 / 4] >= 0x3137302au && gGlobals.va[0x1a0 / 4] != 0xffffffffu) {
+            gGlobals.va[0x11c / 4] = (gGlobals.va[0x11c / 4] & ~(7u << 21)) | (3u << 21);
+            gGlobals.va[0x60c / 4] = gGlobals.va[0x60c / 4] | (1u << 16);
+        }
+        // Stock Xiaomi Usb30InitHost host values: GSBUSCFG1 |= 0x1e00, GRXTHRCFG |= 0x04630000,
+        // GCTL.DSBLCLKGTNG=1. These are from the stock Xiaomi host initialisation, not yet tested on sheng.
+        gGlobals.va[0x104 / 4] = gGlobals.va[0x104 / 4] | 0x1e00u;
+        gGlobals.va[0x10c / 4] = gGlobals.va[0x10c / 4] | 0x04630000u;
+        *gctl = *gctl | (1u << 0);
         barrier();
     }
     // snps,dis_u2_susphy_quirk, snps,dis_enblslpm_quirk, as in the device reset.
