@@ -614,3 +614,123 @@ for _alo, _aln in _al_pairs:
     text = text.replace(_alo, _aln)
 open(PATH, "w", encoding="utf-8", newline="").write(text)
 print("build AL doorbell flush and no diagnostic kick applied to", PATH)
+
+
+# === build AM layer ===
+# Apple transfer completions target interrupter 1; the core SPI only reports interrupter 0.
+# Provide four interrupt sources and deliver each enabled handler from the serialized role-thread poll.
+import sys as _amsys
+_amstart = "class QcomDwc3Nub : public IOService {"
+_amend = "OSDefineMetaClassAndStructors(QcomDwc3Nub, IOService)"
+if text.count(_amstart) != 1 or text.count(_amend) != 1:
+    print('build AM class anchors', text.count(_amstart), text.count(_amend)); _amsys.exit(1)
+_a = text.index(_amstart); _b = text.index(_amend, _a) + len(_amend)
+_amclass = r'''static constexpr int kSources = 4;
+class QcomDwc3Nub : public IOService {
+    OSDeclareDefaultStructors(QcomDwc3Nub)
+    IOInterruptAction action[kSources] = {};
+    OSObject *target[kSources] = {};
+    void *refcon[kSources] = {};
+    bool enabled[kSources] = {};
+    bool everEnabled[kSources] = {};
+    volatile int inFlight = 0;
+    volatile int pending = 0;
+    static void primary(void *) {
+        QcomDwc3Nub *self = gActiveNub;
+        native_usb_stats[11] = native_usb_stats[11] + 1;
+        ++gIrqPrimary;
+        captureTail();
+        if (self) {
+            __atomic_store_n(&self->pending, 1, __ATOMIC_SEQ_CST);
+            armcpu_spi_mask(kIrq, true);
+        }
+    }
+    void unmask() {
+        if (gActiveNub != this) return;
+        bool any = false, held = false;
+        for (int i = 0; i < kSources; ++i) {
+            if (!action[i]) continue;
+            any = any || enabled[i];
+            held = held || (everEnabled[i] && !enabled[i]);
+        }
+        armcpu_spi_mask(kIrq, !(any && !held));
+    }
+public:
+    // build AM: Apple allocates transfer TRBs to interrupter target 1, commands and port changes to 0.
+    // The DWC3 core wires interrupter 0 to its SPI. Expose all interrupters as separate IOService sources and
+    // deliver each enabled handler from the same serialized role-thread poll, even when only interrupter 0 raised an IRQ.
+    static void poke() {
+        QcomDwc3Nub *self = gActiveNub;
+        if (!self) return;
+        if (__atomic_exchange_n((int *)&self->inFlight, 1, __ATOMIC_SEQ_CST)) {++gIrqBusy; return;}
+        do {
+            __atomic_store_n(&self->pending, 0, __ATOMIC_SEQ_CST);
+            for (int i = 0; i < kSources; ++i) {
+                IOInterruptAction handler = self->action[i];
+                OSObject *owner = self->target[i];
+                void *context = self->refcon[i];
+                if (handler && self->enabled[i]) {
+                    handler(owner, context, self, i);
+                    ++gIrqDelivered;
+                }
+            }
+        } while (__atomic_exchange_n(&self->pending, 0, __ATOMIC_SEQ_CST));
+        __atomic_store_n((int *)&self->inFlight, 0, __ATOMIC_SEQ_CST);
+        if (gActiveNub == self) self->unmask();
+    }
+    static void route(QcomDwc3Nub *nub) {
+        armcpu_spi_mask(kIrq, true);
+        gActiveNub = nub;
+        __asm__ volatile("dmb ish" ::: "memory");
+        if (nub) nub->unmask();
+    }
+    IOReturn getInterruptType(int source, int *type) override {
+        if (source < 0 || source >= kSources || !type) return kIOReturnNoInterrupt;
+        *type = kIOInterruptTypeLevel;
+        return kIOReturnSuccess;
+    }
+    IOReturn registerInterrupt(int source, OSObject *owner, IOInterruptAction handler, void *context) override {
+        if (source < 0 || source >= kSources || !handler) return kIOReturnNoInterrupt;
+        ++gIrqRegisters;
+        if (action[source]) ++gIrqReplaced;
+        target[source] = owner; refcon[source] = context; enabled[source] = false; everEnabled[source] = false;
+        __asm__ volatile("dmb ish" ::: "memory");
+        action[source] = handler;
+        gActiveNub = this;
+        __asm__ volatile("dmb ish" ::: "memory");
+        if (!gLineAttached) {
+            if (armcpu_spi_attach(kIrq, false, primary, nullptr, nullptr, nullptr) != kIOReturnSuccess) {action[source] = nullptr; ++gIrqRefusals; return kIOReturnNoResources;}
+            gLineAttached = true;
+        }
+        unmask();
+        return kIOReturnSuccess;
+    }
+    IOReturn unregisterInterrupt(int source) override {
+        if (source < 0 || source >= kSources) return kIOReturnNoInterrupt;
+        ++gIrqUnregisters;
+        enabled[source] = false; everEnabled[source] = false;
+        unmask();
+        for (unsigned i = 0; i < 1000 && __atomic_load_n(&inFlight, __ATOMIC_SEQ_CST); ++i) IOSleep(1);
+        action[source] = nullptr; target[source] = nullptr; refcon[source] = nullptr;
+        unmask();
+        return kIOReturnSuccess;
+    }
+    IOReturn enableInterrupt(int source) override {
+        if (source < 0 || source >= kSources) return kIOReturnNoInterrupt;
+        ++gIrqEnables;
+        enabled[source] = true; everEnabled[source] = true;
+        unmask();
+        return kIOReturnSuccess;
+    }
+    IOReturn disableInterrupt(int source) override {
+        if (source < 0 || source >= kSources) return kIOReturnNoInterrupt;
+        ++gIrqDisables;
+        enabled[source] = false;
+        unmask();
+        return kIOReturnSuccess;
+    }
+};
+OSDefineMetaClassAndStructors(QcomDwc3Nub, IOService)'''
+text = text[:_a] + _amclass + text[_b:]
+open(PATH, 'w', encoding='utf-8', newline='').write(text)
+print('build AM multi-interrupter delivery applied to', PATH)
