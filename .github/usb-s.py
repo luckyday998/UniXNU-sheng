@@ -530,7 +530,7 @@ void setCoreRole(int role) {
         // build Y accidentally replaced with the older K block. The errata need IP_GAP_ADD_ON=1 in GUCTL1
         // for DWC_usb31 1.70a and later; the stock Xiaomi host init uses the field value 3 (bits 21-22).
         if ((gGlobals.va[0x120 / 4] >> 16) == 0x3331u && gGlobals.va[0x1a0 / 4] >= 0x3137302au && gGlobals.va[0x1a0 / 4] != 0xffffffffu) {
-            gGlobals.va[0x11c / 4] = (gGlobals.va[0x11c / 4] & ~(7u << 21)) | (3u << 21);
+            gGlobals.va[0x11c / 4] = (gGlobals.va[0x11c / 4] & ~(7u << 21)) | (1u << 21);
             gGlobals.va[0x60c / 4] = gGlobals.va[0x60c / 4] | (1u << 16);
         }
         // Stock Xiaomi Usb30InitHost host values: GSBUSCFG1 |= 0x1e00, GRXTHRCFG |= 0x04630000,
@@ -538,12 +538,20 @@ void setCoreRole(int role) {
         gGlobals.va[0x104 / 4] = gGlobals.va[0x104 / 4] | 0x1e00u;
         gGlobals.va[0x10c / 4] = gGlobals.va[0x10c / 4] | 0x04630000u;
         *gctl = *gctl | (1u << 0);
+        // build AI: the rest of Sheng Android's dwc3_otg_start_host() programming, which the minimal host path skipped.
+        // SPRSCTRLTRANSEN schedules control-transfer phases sparsely; GUCTL1 bit8 is the host L1 suspend threshold;
+        // the board keeps the PHYs clocked in host mode (GUSB2PHYCFG SUSPHY|ENBLSLPM, GUSB3PIPECTL SUSPHY).
+        gGlobals.va[0x12c / 4] = gGlobals.va[0x12c / 4] | (1u << 17);
+        gGlobals.va[0x11c / 4] = gGlobals.va[0x11c / 4] | (1u << 8);
+        gGlobals.va[0x200 / 4] = gGlobals.va[0x200 / 4] | (1u << 6) | (1u << 8);
+        gGlobals.va[0x2c0 / 4] = gGlobals.va[0x2c0 / 4] | (1u << 17);
+        barrier();
+    } else {
+        // Keep the verified device-mode PHY setup unchanged.
+        gGlobals.va[0x200 / 4] = gGlobals.va[0x200 / 4] & ~(1u << 6 | 1u << 8);
+        gGlobals.va[0x2c0 / 4] = gGlobals.va[0x2c0 / 4] & ~(1u << 17);
         barrier();
     }
-    // snps,dis_u2_susphy_quirk, snps,dis_enblslpm_quirk, as in the device reset.
-    gGlobals.va[0x200 / 4] = gGlobals.va[0x200 / 4] & ~(1u << 6 | 1u << 8);
-    gGlobals.va[0x2c0 / 4] = gGlobals.va[0x2c0 / 4] & ~(1u << 17);
-    barrier();
     gCoreRole = role;
     gDeviceStackAllowed = role == kRoleDevice;
     repeater(false, role == kRoleHost);
