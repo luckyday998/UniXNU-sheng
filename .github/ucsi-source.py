@@ -16,7 +16,7 @@ def rep(old, new):
 
 # 1) constants: power role source (UCSI_SET_PDR 0x0b, connector 1, role source = 1 << 23)
 rep("""static const uint64_t kUcsiReset""",
-    """static const uint64_t kUcsiSource = 0x0bull | 1ull << 16 | 1ull << 23;
+    """static const uint64_t kUcsiSource = 0x0bull | 1ull << 16 | 1ull << 23 | 1ull << 25;
 static const uint64_t kUcsiReset""")
 
 # 2) states
@@ -34,6 +34,8 @@ rep("""/* A complete read answer. */""",
 static inline uint32_t ucsi_request_source(struct QcomUcsi *u, uint8_t *out) {
     if (u->state != kUcsiReady || !u->connected || !u->usb || u->source_requested || u->source_error) return 0;
     if (u->partner != kUcsiPartnerUfp && u->partner != kUcsiPartnerCableUfp) return 0;
+    /* Linux ucsi_pr_swap: already supplying power means there is no role swap to ask for. */
+    if ((u->status >> 20) & 1u) return 0;
     u->source_requested = 1;
     return ucsi_command(u, kUcsiSetSource, out, kUcsiSource);
 }
@@ -84,10 +86,7 @@ rep("""    case kUcsiAckDataHost:
     case kUcsiAckSource:
         if (cci & kUcsiCciAckComplete) {
             u->state = kUcsiReady; u->polling = 0;
-            if (!u->source_error && !u->data_host_requested) {
-                u->data_host_requested = 1;
-                return ucsi_command(u, kUcsiSetDataHost, out, kUcsiDataHost);
-            }
+            /* A UFP already means host data role. SET_UOR is only for MiPPS data-role requests. */
             return 0;
         }
         break;""")
