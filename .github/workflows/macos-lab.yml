@@ -95,6 +95,29 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
+      - name: Restore installed Data seed
+        if: ${{ !inputs.root_storage }}
+        run: |
+          python3 - <<'PY'
+          import gzip, hashlib, os
+          from pathlib import Path
+          encrypted=Path('device/.github/runtime-data-9259.enc').read_bytes()
+          key=hashlib.pbkdf2_hmac('sha256',os.environ['UNIXNU_LAB_PASSWORD'].encode(),b'unixnu-sheng-owner-data-92594618-v1',100000,dklen=32)
+          plain=bytearray()
+          for counter in range((len(encrypted)+31)//32):
+              block=hashlib.sha256(key+counter.to_bytes(8,'little')).digest()
+              plain.extend(a^b for a,b in zip(encrypted[counter*32:(counter+1)*32],block))
+          data=gzip.decompress(bytes(plain))
+          digest=hashlib.sha256(data).hexdigest()
+          expected='0a4916c4428c6719a2a986df0b7abbee9e681cbfb48986cf0dff635b5062dce9'
+          if digest != expected:
+              raise SystemExit('restored Data seed sha256 mismatch: '+digest)
+          dst=Path('UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr')
+          dst.parent.mkdir(parents=True,exist_ok=True)
+          dst.write_bytes(data)
+          print('Installed Data seed restored:',dst,digest,len(data))
+          PY
+
       - name: Refresh pinned translator checkout
         run: |
           python3 - <<'PYTHON'
@@ -278,5 +301,4 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/xnu-work
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/fakeroot
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/xnu
-
 
