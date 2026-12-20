@@ -900,7 +900,7 @@ static uint32_t gXfer[8], gXferLen[8], gXferPtr[8], gXferTotal, gCmdTotal;
 static uint32_t gXhciInfo[19], gXhciExtra[8], gSmmuInfo[13], gTr[4][4], gRtInfo[8], gDbInfo[4];
 static uint64_t gDbKickDq, gEp0LastDq, gEp0BufPa;
 static uint32_t gEp0Data[4];
-static uint32_t gDbForced, gEp0Pending, gEp0Stuck, gEp0Changes, gEp0Type, gEp0Cyc;
+static uint32_t gEp0Pending, gEp0Stuck, gEp0Changes, gEp0Type, gEp0Cyc;
 // usb=4: what the role machine and the port manager see, published on the provider so the system side can read it with ioreg.
 
 // The event ring the system's xHCI driver left behind: the runtime register set holds the segment table address and size,
