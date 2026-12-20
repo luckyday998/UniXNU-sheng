@@ -17,4 +17,16 @@ sys.stderr.write(result.stderr)
 if result.returncode != 0:
     raise SystemExit('FAIL: sheng sleep host tests')
 print(result.stdout.strip())
+sleep_src = (PACKAGE / 'ShengSleep.cpp').read_text()
+if 'armcpu_sleep_psci_control(1, 0x40000004u)' not in sleep_src:
+    raise SystemExit('FAIL: ShengSleep.cpp must default platform-sleep-psci to core-level 0x40000004u')
+if 'armcpu_sleep_psci_control(1, 0x41000044u)' in sleep_src:
+    raise SystemExit('FAIL: ShengSleep.cpp must not default to cluster 0x41000044u (resets to fastboot on wake)')
+psci_patch = (ROOT / 'patches/xnu-12377/sheng-psci-idle.patch').read_text()
+for marker in ('+\t\t\tsheng_clean_poc(cpu_data_ptr, sizeof(cpu_data_t));',
+               '+\t\t\tsheng_clean_poc(CpuDataEntries, sizeof(CpuDataEntries));',
+               '+\t\t\tsheng_clean_poc(&cpu_ttep, sizeof(cpu_ttep));',
+               '+\t\t\tsheng_clean_poc(&wake_abstime, sizeof(wake_abstime));'):
+    if marker not in psci_patch:
+        raise SystemExit(f'FAIL: sheng-psci-idle.patch missing sleep-hook PoC clean: {marker!r}')
 print('PASS: sheng sleep host tests')
