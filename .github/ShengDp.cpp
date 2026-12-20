@@ -24,7 +24,7 @@ bool mapWindow(Window &w, uint64_t pa, uint64_t bytes) {
 }
 void unmapWindow(Window &w) { if (w.map) { w.map->release(); w.map = nullptr; w.va = nullptr; } }
 uint32_t regRead(const Window &w, uint32_t off) { return w.va[off / 4]; }
-void regWrite(const Window &w, uint32_t off, uint32_t value) { w.va[off / 4] = value; __asm__ volatile("dsb sy" ::: "memory"); }
+void regWrite(const Window &w, uint32_t off, uint32_t value) { w.va[off / 4] = value; __sync_synchronize(); }
 
 constexpr uint32_t kAuxDone = 1u << 3, kAuxWrongAddr = 1u << 6, kAuxTimeout = 1u << 9, kAuxNackDefer = 1u << 12,
     kAuxWrongCnt = 1u << 15, kAuxI2cNack = 1u << 18, kAuxI2cDefer = 1u << 21, kAuxErr = 1u << 27;
@@ -163,11 +163,11 @@ int dpDiagnostic(uint32_t reverse) {
         dpcdOk = dpcdRead(ahb, phy, 0, cap, 16);
         if (!dpcdOk) { step = 9; result = -9; break; }
         (void)dpcdRead(ahb, phy, 0x200, &sink, 1);
-        IOLog("[usb-dp] dpcd rev=%x.%x max=%x lanes=%u sink=%u\n", cap[0] >> 4, cap[0] & 15, cap[1], cap[2] & 0x1f, sink);
+        IOLog("[usb-dp] dpcd rev=%x.%x max=%x lanes=%u sink=%u\n", (unsigned)(cap[0] >> 4), (unsigned)(cap[0] & 15), (unsigned)cap[1], (unsigned)(cap[2] & 0x1f), (unsigned)sink);
         edidOk = dpEdidRead(ahb, phy, edid);
         if (!edidOk) { step = 10; result = -10; break; }
-        const uint32_t hdr = (uint32_t)edid[0] << 24 | (uint32_t)edid[1] << 16 | (uint32_t)edid[2] << 8 | edid[3];
-        const uint32_t product = (uint32_t)edid[10] | (uint32_t)edid[11] << 8;
+        const uint32_t hdr = ((uint32_t)edid[0] << 24) | ((uint32_t)edid[1] << 16) | ((uint32_t)edid[2] << 8) | (uint32_t)edid[3];
+        const uint32_t product = (uint32_t)edid[10] | ((uint32_t)edid[11] << 8);
         IOLog("[usb-dp] edid header=%08x product=%04x\n", hdr, product);
         result = 0;
     } while (0);
