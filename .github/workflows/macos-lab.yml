@@ -155,6 +155,8 @@ jobs:
         run: python3 device/.github/usb-switch.py device
       - name: Disable RAM clock gating and decode xHCI events
         run: python3 device/.github/usb-s.py device
+      - name: Request USB-C DisplayPort alt-mode notifications for diagnostics
+        run: python3 device/.github/usb-alt.py device
       - name: Heal a poisoned touch reference
         run: python3 device/.github/touch-heal.py device
       - name: Expose the cover touchpad as a built-in Apple Multitouch trackpad
