@@ -884,11 +884,6 @@ void enterRole(int role) {
     }
 }
 
-static QcomDwc3Nub *gPubNub = nullptr;
-static uint32_t gPubTick = 0;
-static void usbSet(const char *key, unsigned long long value, unsigned bits) {
-    if (gPubNub) gPubNub->setProperty(key, value, bits);
-}
 // usb=5: what the xHCI event ring holds. A control transfer the device never answered leaves no trace in the logs, so the
 // TRBs the controller wrote are the only record of which stage (setup, data, status) the failure happened in. The role
 // thread samples the ring every 10 ms and keeps a completion code histogram plus the last events it caught.
@@ -899,114 +894,14 @@ static uint32_t gEvTail[8], gEvTailP[8];
 static uint32_t gEvCode[16];
 static uint32_t gEvTotal;
 static uint32_t gEvLast[8], gEvLastP[8];
-static const char *const kRingKeys[6] = {"usb-ring-erstsz", "usb-ring-base", "usb-ring-erdp", "usb-ring-crcr", "usb-ring-dcbaap", "usb-ring-config"};
-static const char *const kCoreKeys[10] = {"usb-ltssm", "usb-phy2cfg", "usb-sspipectl", "usb-dsts", "usb-txfifo", "usb-rxfifo",
-    "usb-guctl", "usb-guctl1", "usb-gevntsiz", "usb-gsts"};
-static const char *const kTailKeys[8] = {"usb-tail0", "usb-tail1", "usb-tail2", "usb-tail3", "usb-tail4", "usb-tail5", "usb-tail6", "usb-tail7"};
-static const char *const kTailPKeys[8] = {"usb-tailp0", "usb-tailp1", "usb-tailp2", "usb-tailp3", "usb-tailp4", "usb-tailp5", "usb-tailp6", "usb-tailp7"};
-static const char *const kEvKeys[8] = {"usb-ev0", "usb-ev1", "usb-ev2", "usb-ev3", "usb-ev4", "usb-ev5", "usb-ev6", "usb-ev7"};
-static const char *const kEvPKeys[8] = {"usb-evp0", "usb-evp1", "usb-evp2", "usb-evp3", "usb-evp4", "usb-evp5", "usb-evp6", "usb-evp7"};
 // build T: xHCI diagnostics. Event TRB: dword2 = completion code [31:24] and transfer length [23:0];
 // dword3 = slot [31:24], endpoint [21:16], type [15:10].
 static uint32_t gXfer[8], gXferLen[8], gXferPtr[8], gXferTotal, gCmdTotal;
 static uint32_t gXhciInfo[19], gXhciExtra[8], gSmmuInfo[13], gTr[4][4], gRtInfo[8], gDbInfo[4];
 static uint64_t gDbKickDq, gEp0LastDq, gEp0BufPa;
 static uint32_t gEp0Data[4];
-static const char *const kEp0DataKeys[4] = {"usb-ep0d0", "usb-ep0d1", "usb-ep0d2", "usb-ep0d3"};
 static uint32_t gDbForced, gEp0Pending, gEp0Stuck, gEp0Changes, gEp0Type, gEp0Cyc;
-static const char *const kXferKeys[8] = {"usb-xf0", "usb-xf1", "usb-xf2", "usb-xf3", "usb-xf4", "usb-xf5", "usb-xf6", "usb-xf7"};
-static const char *const kXferLenKeys[8] = {"usb-xl0", "usb-xl1", "usb-xl2", "usb-xl3", "usb-xl4", "usb-xl5", "usb-xl6", "usb-xl7"};
-static const char *const kXferPtrKeys[8] = {"usb-xp0", "usb-xp1", "usb-xp2", "usb-xp3", "usb-xp4", "usb-xp5", "usb-xp6", "usb-xp7"};
-static const char *const kXhciInfoKeys[19] = {"usb-xh-cap0", "usb-xh-hcs1", "usb-xh-hcc1", "usb-xh-dboff", "usb-xh-dcba", "usb-xh-dcbahi", "usb-xh-dcba0", "usb-xh-slot0", "usb-xh-slot1", "usb-xh-sctx0", "usb-xh-sctx1", "usb-xh-sctx2", "usb-xh-sctx3", "usb-xh-ep0state", "usb-xh-ep0info2", "usb-xh-ep0dqlo", "usb-xh-ep0dqhi", "usb-xh-ep0avg", "usb-xh-ep0max"};
-static const char *const kXhciExtraKeys[8] = {"usb-xh-usbcmd", "usb-xh-usbsts", "usb-xh-crcr", "usb-xh-crcrhi", "usb-xh-cfg", "usb-xh-trbtype", "usb-xh-trbcyc", "usb-xh-dqchange"};
-static const char *const kRtKeys[8] = {"usb-rt-mfindex", "usb-rt-iman", "usb-rt-imod", "usb-rt-erstsz", "usb-rt-erdplo", "usb-rt-erdphi", "usb-rt-erstbalo", "usb-rt-erstbahi"};
-static const char *const kDbKeys[4] = {"usb-db0", "usb-db1", "usb-db2", "usb-db3"};
-static const char *const kSmmuInfoKeys[13] = {"usb-sm-sctlr", "usb-sm-tcr", "usb-sm-tcr2", "usb-sm-ttbr0l", "usb-sm-ttbr0h", "usb-sm-fsr", "usb-sm-far", "usb-sm-fsynr0", "usb-sm-smr", "usb-sm-s2cr", "usb-sm-cbar", "usb-sm-cba2r", "usb-sm-mair0"};
-static const char *const kTrKeys[16] = {"usb-xh-tr0a", "usb-xh-tr0b", "usb-xh-tr0c", "usb-xh-tr0d", "usb-xh-tr1a", "usb-xh-tr1b", "usb-xh-tr1c", "usb-xh-tr1d", "usb-xh-tr2a", "usb-xh-tr2b", "usb-xh-tr2c", "usb-xh-tr2d", "usb-xh-tr3a", "usb-xh-tr3b", "usb-xh-tr3c", "usb-xh-tr3d"};
-static const char *const kCcKeys[16] = {"usb-cc0", "usb-cc1", "usb-cc2", "usb-cc3", "usb-cc4", "usb-cc5", "usb-cc6", "usb-cc7",
-    "usb-cc8", "usb-cc9", "usb-cc10", "usb-cc11", "usb-cc12", "usb-cc13", "usb-cc14", "usb-cc15"};
 // usb=4: what the role machine and the port manager see, published on the provider so the system side can read it with ioreg.
-static void publishUsbStats() {
-    if (!gPubNub) return;
-    usbSet("usb-stage", (unsigned long long)(uint32_t)native_usb_stats[0], 32);
-    usbSet("usb-role", (unsigned long long)(native_usb_stats[44] & 0xffu), 32);
-    usbSet("usb-wanted", (unsigned long long)((native_usb_stats[44] >> 8) & 0xffu), 32);
-    usbSet("usb-core-role", (unsigned long long)((native_usb_stats[44] >> 16) & 0xffu), 32);
-    usbSet("usb-role-changes", (unsigned long long)native_usb_stats[45], 32);
-    usbSet("usb-vbus", (unsigned long long)(uint32_t)(gVbusOn + 2), 32);
-    usbSet("usb-ucsi-state", (unsigned long long)(native_usb_stats[40] & 0xffffu), 32);
-    usbSet("usb-ucsi-version", (unsigned long long)(native_usb_stats[40] >> 16), 32);
-    usbSet("usb-ucsi-status", (unsigned long long)native_usb_stats[41], 32);
-    usbSet("usb-ucsi-cci", (unsigned long long)native_usb_stats[42], 32);
-    usbSet("usb-ucsi-changes", (unsigned long long)(native_usb_stats[43] & 0xffffu), 32);
-    usbSet("usb-ucsi-errors", (unsigned long long)((native_usb_stats[43] >> 16) & 0xffffu) | ((unsigned long long)gUcsi.source_requested << 16) | ((unsigned long long)gUcsi.source_error << 17) | ((unsigned long long)gUcsi.data_host_requested << 18) | ((unsigned long long)gUcsi.data_host_error << 19), 32);
-    usbSet("usb-ucsi-partner", (unsigned long long)gUcsi.partner, 32);
-    usbSet("usb-ucsi-valid", (unsigned long long)gUcsi.status_valid, 32);
-    usbSet("usb-ucsi-connected", (unsigned long long)gUcsi.connected, 32);
-    usbSet("usb-host-load", (unsigned long long)(native_usb_stats[46] & 0xffffu), 32);
-    usbSet("usb-host-power", (unsigned long long)((native_usb_stats[46] >> 8) & 0xffu), 32);
-    usbSet("usb-xhci-cmd", (unsigned long long)native_usb_stats[47], 32);
-    usbSet("usb-xhci-sts", (unsigned long long)native_usb_stats[48], 32);
-    usbSet("usb-xhci-portsc", (unsigned long long)native_usb_stats[49], 32);
-    usbSet("usb-xhci-portsc2", (unsigned long long)native_usb_stats[50], 32);
-    usbSet("usb-devices", (unsigned long long)native_usb_stats[52], 32);
-    usbSet("usb-last-device", (unsigned long long)native_usb_stats[53], 32);
-    usbSet("usb-ev-total", (unsigned long long)gEvTotal, 32);
-    for (unsigned i = 0; i < 6; ++i) usbSet(kRingKeys[i], (unsigned long long)gRingInfo[i], 32);
-    for (unsigned i = 0; i < 10; ++i) usbSet(kCoreKeys[i], (unsigned long long)gCoreInfo[i], 32);
-    for (unsigned i = 0; i < 16; ++i) usbSet(kCcKeys[i], (unsigned long long)gEvCode[i], 32);
-    for (unsigned i = 0; i < 8; ++i) {
-        usbSet(kEvKeys[i], (unsigned long long)gEvLast[i], 32);
-        usbSet(kEvPKeys[i], (unsigned long long)gEvLastP[i], 32);
-    }
-    usbSet("usb-gsnpsid", (unsigned long long)native_usb_stats[1], 32);
-    usbSet("usb-gver", (unsigned long long)(gGlobals.va ? gGlobals.va[0x1a0 / 4] : 0), 32);
-    usbSet("usb-xf-total", (unsigned long long)gXferTotal, 32);
-    usbSet("usb-cmd-total", (unsigned long long)gCmdTotal, 32);
-    for (unsigned i = 0; i < 8; ++i) {
-        usbSet(kXferKeys[i], (unsigned long long)gXfer[i], 32);
-        usbSet(kXferLenKeys[i], (unsigned long long)gXferLen[i], 32);
-        usbSet(kXferPtrKeys[i], (unsigned long long)gXferPtr[i], 32);
-    }
-    for (unsigned i = 0; i < 19; ++i) usbSet(kXhciInfoKeys[i], (unsigned long long)gXhciInfo[i], 32);
-    for (unsigned i = 0; i < 8; ++i) usbSet(kXhciExtraKeys[i], (unsigned long long)gXhciExtra[i], 32);
-    for (unsigned i = 0; i < 8; ++i) usbSet(kRtKeys[i], (unsigned long long)gRtInfo[i], 32);
-    for (unsigned i = 0; i < 4; ++i) usbSet(kDbKeys[i], (unsigned long long)gDbInfo[i], 32);
-    usbSet("usb-db-forced", (unsigned long long)gDbForced, 32);
-    usbSet("usb-db-calls", (unsigned long long)gDbCalls, 32);
-    usbSet("usb-db-flushes", (unsigned long long)gDbFlushes, 32);
-    usbSet("usb-ep0-pending", (unsigned long long)gEp0Pending, 32);
-    usbSet("usb-ep0-stuck", (unsigned long long)gEp0Stuck, 32);
-    usbSet("usb-ep0-changes", (unsigned long long)gEp0Changes, 32);
-    for (unsigned i = 0; i < 4; ++i) usbSet(kEp0DataKeys[i], (unsigned long long)gEp0Data[i], 32);
-    for (unsigned i = 0; i < 13; ++i) usbSet(kSmmuInfoKeys[i], (unsigned long long)gSmmuInfo[i], 32);
-    for (unsigned i = 0; i < 16; ++i) usbSet(kTrKeys[i], (unsigned long long)gTr[i / 4][i % 4], 32);
-    usbSet("usb-qsgen", (unsigned long long)(gScratch.va ? gScratch.va[0x8 / 4] : 0), 32);
-    usbSet("usb-gltssm", (unsigned long long)(gGlobals.va ? gGlobals.va[0x164 / 4] : 0), 32);
-    usbSet("usb-gtxfifo", (unsigned long long)(gGlobals.va ? gGlobals.va[0xc30 / 4] : 0), 32);
-    usbSet("usb-grxfifo", (unsigned long long)(gGlobals.va ? gGlobals.va[0xc38 / 4] : 0), 32);
-    usbSet("usb-gevntcount", (unsigned long long)(gGlobals.va ? gGlobals.va[0x40c / 4] : 0), 32);
-    usbSet("usb-guctl3", (unsigned long long)(gGlobals.va ? gGlobals.va[0x60c / 4] : 0), 32);
-    usbSet("usb-gsbuscfg0", (unsigned long long)(gGlobals.va ? gGlobals.va[0x100 / 4] : 0), 32);
-    usbSet("usb-gsbuscfg1", (unsigned long long)(gGlobals.va ? gGlobals.va[0x104 / 4] : 0), 32);
-    usbSet("usb-gtxthrcfg", (unsigned long long)(gGlobals.va ? gGlobals.va[0x108 / 4] : 0), 32);
-    usbSet("usb-grxthrcfg", (unsigned long long)(gGlobals.va ? gGlobals.va[0x10c / 4] : 0), 32);
-    usbSet("usb-irq-reg", (unsigned long long)gIrqRegisters, 32);
-    usbSet("usb-irq-unreg", (unsigned long long)gIrqUnregisters, 32);
-    usbSet("usb-irq-enable", (unsigned long long)gIrqEnables, 32);
-    usbSet("usb-irq-refused", (unsigned long long)gIrqRefusals, 32);
-    usbSet("usb-irq-disable", (unsigned long long)gIrqDisables, 32);
-    usbSet("usb-irq-primary", (unsigned long long)gIrqPrimary, 32);
-    usbSet("usb-irq-poked", (unsigned long long)gIrqDelivered, 32);
-    usbSet("usb-irq-busy", (unsigned long long)gIrqBusy, 32);
-    usbSet("usb-irq-replaced", (unsigned long long)gIrqReplaced, 32);
-    usbSet("usb-ehb", (unsigned long long)gEvEhb, 32);
-    usbSet("usb-ev-index", (unsigned long long)gEvIndex, 32);
-    for (unsigned i = 0; i < 8; ++i) {
-        usbSet(kTailKeys[i], (unsigned long long)gEvTail[i], 32);
-        usbSet(kTailPKeys[i], (unsigned long long)gEvTailP[i], 32);
-    }
-}
 
 // The event ring the system's xHCI driver left behind: the runtime register set holds the segment table address and size,
 // the first segment table entry holds the ring itself. Every event the controller writes sits there until the driver walks
@@ -1274,7 +1169,7 @@ void roleThread(void *, wait_result_t) {
                 IOLockSleepDeadline(gRoleLock, &gRoleWanted, deadline, THREAD_UNINT);
                 hostRing();
                 QcomDwc3Nub::poke();
-                if (!(++gEvTick % 100)) {hostStats(); publishUsbStats();}
+                if (!(++gEvTick % 100)) hostStats();
             }
         }
         const int role = gRoleWanted;
@@ -1286,14 +1181,12 @@ void roleThread(void *, wait_result_t) {
         gRoleApplied = role;
         native_usb_stats[44] = (uint32_t)role | (uint32_t)gRoleWanted << 8 | (uint32_t)gCoreRole << 16;
         native_usb_stats[45] = native_usb_stats[45] + 1;
-    publishUsbStats();
         native_usb_stats[35] = ((native_usb_stats[35] & 0xffffu) + 1) | (uint32_t)(role == kRoleDevice) << 16;
     }
 }
 extern "C" void qcom_dwc3_vbus(int online) {
     gVbusOn = online != 0;
     cableChanged();
-    publishUsbStats();
 }
 // Board DisplayPort Alt-Mode coordination: shares PS5169 retimer and QMP COM PHY safely with USB3.
 extern "C" int qcom_ps5169_set_mode(uint8_t mode, bool reverse, uint16_t *outId) {
@@ -1349,7 +1242,6 @@ static void ucsiStats() {
     native_usb_stats[41] = gUcsi.status;
     native_usb_stats[42] = gUcsi.cci;
     native_usb_stats[43] = gUcsi.changes | gUcsi.errors << 16;
-    if (!(++gPubTick % 50)) publishUsbStats();
 }
 extern "C" uint32_t qcom_ucsi_receive(const uint8_t *data, uint32_t length, uint8_t *out) {
     const uint32_t n = ucsi_receive(&gUcsi, data, length, out);
@@ -1429,7 +1321,6 @@ extern "C" void qcom_dwc3_publish(void) {
         gController = controller;
         gDeviceNub = nub;
         gActiveNub = nub;
-        gPubNub = nub;
         // The core stays in the device role until a role asks otherwise: the controller's reset set it.
         thread_t thread = nullptr;
         // usb-host=<seconds>: the host role that long after this point, whatever is on the cable, to bring the controller up with nothing
@@ -1446,7 +1337,6 @@ extern "C" void qcom_dwc3_publish(void) {
         // role: a host needs no action from this end to be seen.
         if (gVbusOn < 0 && !gUcsi.status_valid) gVbusOn = 1;
         cableChanged();
-        publishUsbStats();
         stage(12);
     } while (false);
 }
