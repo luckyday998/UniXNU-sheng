@@ -865,6 +865,25 @@ static const char d_dpu_ubwc_scanout[] BDE_DC = "Enable DPU UBWC 4.0 direct scan
 SYSCTL_PROC(_hw, OID_AUTO, unixnu_dpu_ubwc_scanout, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             unixnu_dpu_ubwc_scanout, "I", d_dpu_ubwc_scanout);
 
+extern int boot_reset_bootloader(char *, unsigned) __attribute__((weak_import));
+static int unixnu_reboot_fastboot SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = 0;
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  if (value != 1) return EINVAL;
+  if (!&boot_reset_bootloader) return ENOTSUP;
+  char text[160] = "";
+  const int rc = boot_reset_bootloader(text, sizeof text);
+  printf("[reboot-fastboot] %s rc=%d\n", text, rc);
+  return EIO;
+}
+static const char d_reboot_fastboot[] BDE_DC = "Reboot into bootloader fastboot mode (write 1)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_reboot_fastboot, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_reboot_fastboot, "I", d_reboot_fastboot);
+
 static const char d_pm_settings[] BDE_DC = "Sheng power policy mode, IOPM settings mask, and live power state";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_pm_settings, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_pm_settings, "A",
             d_pm_settings);
