@@ -743,23 +743,31 @@ extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
 extern char native_qrtr_text[96] __attribute__((weak_import));
 extern volatile int32_t native_adsp_stats[16] __attribute__((weak_import));
 extern char native_adsp_text[96] __attribute__((weak_import));
+extern volatile int32_t native_fastrpc_stats[16] __attribute__((weak_import));
+extern volatile int32_t native_tftp_stats[8] __attribute__((weak_import));
 static int unixnu_comm_diag SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
   if (!&native_qrtr_stats && !&native_adsp_stats) return ENOTSUP;
-  int32_t q[16] = {0}, a[16] = {0};
+  int32_t q[16] = {0}, a[16] = {0}, f[16] = {0}, t[8] = {0};
   char qt[96] = {0}, at[96] = {0};
   if (&native_qrtr_stats) for (unsigned i = 0; i < 16; i++) q[i] = __atomic_load_n(&native_qrtr_stats[i], __ATOMIC_RELAXED);
   if (&native_adsp_stats) for (unsigned i = 0; i < 16; i++) a[i] = __atomic_load_n(&native_adsp_stats[i], __ATOMIC_RELAXED);
   if (&native_qrtr_text) for (unsigned i = 0; i < 95; i++) qt[i] = __atomic_load_n(&native_qrtr_text[i], __ATOMIC_RELAXED);
   if (&native_adsp_text) for (unsigned i = 0; i < 95; i++) at[i] = __atomic_load_n(&native_adsp_text[i], __ATOMIC_RELAXED);
-  char text[1024];
+  if (&native_fastrpc_stats) for (unsigned i = 0; i < 16; i++) f[i] = __atomic_load_n(&native_fastrpc_stats[i], __ATOMIC_RELAXED);
+  if (&native_tftp_stats) for (unsigned i = 0; i < 8; i++) t[i] = __atomic_load_n(&native_tftp_stats[i], __ATOMIC_RELAXED);
+  char text[1536];
   const int n = snprintf(text, sizeof text,
       "qrtr stage=%d rx_packets=%d rx_data=%d rx_bad=%d tx_packets=%d tx_refused=%d locator_reqs=%d answers=%d dsp_node=%d remotes=%d linkups=%d linkdowns=%d unrouted=%d lastloc=0x%x\n"
       "qrtr_services=%s\n"
       "adsp st=%d err=%d irq=%d slave=0x%x items=0x%x qmp=0x%x rsc=0x%x fwK=%d rdy_ms=%d rx=%d tx=%d ch=0x%x unk=%d scm=%d votes=0x%x\n"
-      "adsp_note=%s\n",
+      "adsp_note=%s\n"
+      "fastrpc stage=%d rv=%d smmu_cb=%d rx=%d flis=%d hits=%d misses=%d writes=%d dma=0x%x heap=0x%x ch_up=%d def=0x%x tx=%d sc=%d handle=%d ro=%d\n"
+      "tftp attached=%d rrq=%d wrq=%d served=%d enoent=%d rx=%d [6]=%d [7]=%d\n",
       q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], q[11], q[12], (unsigned)q[13], qt,
-      a[0], a[1], a[2], (unsigned)a[3], (unsigned)a[4], (unsigned)a[5], (unsigned)a[6], a[7], a[8], a[9], a[10], (unsigned)a[11], a[12], a[13], (unsigned)a[14], at);
+      a[0], a[1], a[2], (unsigned)a[3], (unsigned)a[4], (unsigned)a[5], (unsigned)a[6], a[7], a[8], a[9], a[10], (unsigned)a[11], a[12], a[13], (unsigned)a[14], at,
+      f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], (unsigned)f[8], (unsigned)f[9], f[10], (unsigned)f[11], f[12], f[13], (unsigned)f[14], f[15],
+      t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7]);
   if (n <= 0) return ENOTSUP;
   const size_t len = (size_t)n < sizeof text ? (size_t)n : sizeof text - 1;
   return SYSCTL_OUT(req, text, len);
