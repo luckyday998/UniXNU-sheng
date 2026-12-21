@@ -3456,7 +3456,11 @@ static void boot_reset_arm(void) {
   PE_parse_boot_argn("uefi-watchdog", &inherited, sizeof inherited);
   if ((autoreset || inherited) && &boot_reset_probe &&
       boot_reset_probe(boot_log_reset_probe_text, sizeof boot_log_reset_probe_text) == 0) {
-    if (&boot_reset_mark_normal) boot_reset_mark_normal(boot_log_reset_mark, sizeof boot_log_reset_mark);
+    if (autoreset) {
+      if (&boot_reset_mark_bootloader) boot_reset_mark_bootloader(boot_log_reset_mark, sizeof boot_log_reset_mark);
+    } else {
+      if (&boot_reset_mark_normal) boot_reset_mark_normal(boot_log_reset_mark, sizeof boot_log_reset_mark);
+    }
     if (&boot_reset_watchdog) boot_reset_watchdog(autoreset ? autoreset + 30 : 0, boot_log_reset_watchdog, sizeof boot_log_reset_watchdog);
   }
 }
