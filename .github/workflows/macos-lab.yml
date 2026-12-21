@@ -11,6 +11,14 @@ on:
         description: UniXNU core repository (our fork carries the verified sheng kernel fixes)
         type: string
         default: luckyday998/UniXNU
+      native_metal_repository:
+        description: NativeMetal repository (diagnostic fork override)
+        type: string
+        default: UniXNU/NativeMetal
+      native_metal_ref:
+        description: NativeMetal branch or commit (empty uses this branch when present)
+        type: string
+        default: ""
       page_size:
         description: CPU page size (16k default 16K/4K hybrid; 4k optional)
         type: choice
@@ -65,6 +73,8 @@ jobs:
         env:
           INPUT_CORE_REF: ${{ inputs.core_ref }}
           CORE_REPO: ${{ inputs.core_repository }}
+          INPUT_NATIVEMETAL_REF: ${{ inputs.native_metal_ref }}
+          NATIVEMETAL_REPO: ${{ inputs.native_metal_repository }}
           BRANCH_NAME: ${{ github.ref_name }}
           PAGE_SIZE: ${{ inputs.page_size }}
         run: |
@@ -82,7 +92,7 @@ jobs:
             fi
           }
           CORE_REF=$(resolve_ref "$CORE_REPO" "$INPUT_CORE_REF")
-          NATIVEMETAL_REF=$(resolve_ref "UniXNU/NativeMetal" "")
+          NATIVEMETAL_REF=$(resolve_ref "$NATIVEMETAL_REPO" "$INPUT_NATIVEMETAL_REF")
           CFG_DIR=$([ "$PAGE_SIZE" = "4k" ] && echo "sheng_macos_4k" || echo "sheng_macos")
           DEFCONFIG=$([ "$PAGE_SIZE" = "4k" ] && echo "sheng_macos_4k_defconfig" || echo "sheng_macos_defconfig")
           {
@@ -108,7 +118,7 @@ jobs:
       - name: Check out NativeMetal sources
         uses: actions/checkout@v4
         with:
-          repository: UniXNU/NativeMetal
+          repository: ${{ inputs.native_metal_repository }}
           ref: ${{ steps.refs.outputs.nativemetal_ref }}
           path: NativeMetal
       - name: Check out firmware sources
