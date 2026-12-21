@@ -739,6 +739,34 @@ static int unixnu_als_diag SYSCTL_HANDLER_ARGS {
 static const char d_als_diag[] BDE_DC = "Ambient light sensor driver stage, sample counts, lux and backlight target";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_als_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
             NULL, 0, unixnu_als_diag, "A", d_als_diag);
+extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
+extern char native_qrtr_text[96] __attribute__((weak_import));
+extern volatile int32_t native_adsp_stats[16] __attribute__((weak_import));
+extern char native_adsp_text[96] __attribute__((weak_import));
+static int unixnu_comm_diag SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+  if (!&native_qrtr_stats && !&native_adsp_stats) return ENOTSUP;
+  int32_t q[16] = {0}, a[16] = {0};
+  char qt[96] = {0}, at[96] = {0};
+  if (&native_qrtr_stats) for (unsigned i = 0; i < 16; i++) q[i] = __atomic_load_n(&native_qrtr_stats[i], __ATOMIC_RELAXED);
+  if (&native_adsp_stats) for (unsigned i = 0; i < 16; i++) a[i] = __atomic_load_n(&native_adsp_stats[i], __ATOMIC_RELAXED);
+  if (&native_qrtr_text) for (unsigned i = 0; i < 95; i++) qt[i] = __atomic_load_n(&native_qrtr_text[i], __ATOMIC_RELAXED);
+  if (&native_adsp_text) for (unsigned i = 0; i < 95; i++) at[i] = __atomic_load_n(&native_adsp_text[i], __ATOMIC_RELAXED);
+  char text[1024];
+  const int n = snprintf(text, sizeof text,
+      "qrtr stage=%d rx_packets=%d rx_data=%d rx_bad=%d tx_packets=%d tx_refused=%d locator_reqs=%d answers=%d dsp_node=%d remotes=%d linkups=%d linkdowns=%d unrouted=%d lastloc=0x%x\n"
+      "qrtr_services=%s\n"
+      "adsp st=%d err=%d irq=%d slave=0x%x items=0x%x qmp=0x%x rsc=0x%x fwK=%d rdy_ms=%d rx=%d tx=%d ch=0x%x unk=%d scm=%d votes=0x%x\n"
+      "adsp_note=%s\n",
+      q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], q[11], q[12], (unsigned)q[13], qt,
+      a[0], a[1], a[2], (unsigned)a[3], (unsigned)a[4], (unsigned)a[5], (unsigned)a[6], a[7], a[8], a[9], a[10], (unsigned)a[11], a[12], a[13], (unsigned)a[14], at);
+  if (n <= 0) return ENOTSUP;
+  const size_t len = (size_t)n < sizeof text ? (size_t)n : sizeof text - 1;
+  return SYSCTL_OUT(req, text, len);
+}
+static const char d_comm_diag[] BDE_DC = "IPC router link, service discovery and ADSP boot counters";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_comm_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+            NULL, 0, unixnu_comm_diag, "A", d_comm_diag);
 
 static int unixnu_dp_ctrl SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
