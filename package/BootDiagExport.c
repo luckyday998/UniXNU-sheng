@@ -720,6 +720,26 @@ static const char d_dp_status[] BDE_DC = "USB-C DisplayPort Alt-Mode status, DPC
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_dp_status, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
             NULL, 0, unixnu_dp_status, "A", d_dp_status);
 
+extern volatile int32_t native_als_stats[16] __attribute__((weak_import));
+static int unixnu_als_diag SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+  if (!&native_als_stats) return ENOTSUP;
+  int32_t s[16];
+  for (unsigned i = 0; i < 16; i++) {
+    s[i] = __atomic_load_n(&native_als_stats[i], __ATOMIC_RELAXED);
+  }
+  char text[384];
+  const int n = snprintf(text, sizeof text,
+      "mode=%d stage=%d node=%d port=%d rx=%d parseerr=%d samples=%d txreq=%d millilux=%d milli_nits=%d target_nits=%d updates=%d suppressed=%d manual=%d display_active=%d txerr=%d\n",
+      s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15]);
+  if (n <= 0) return ENOTSUP;
+  const size_t len = (size_t)n < sizeof text ? (size_t)n : sizeof text - 1;
+  return SYSCTL_OUT(req, text, len);
+}
+static const char d_als_diag[] BDE_DC = "Ambient light sensor driver stage, sample counts, lux and backlight target";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_als_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+            NULL, 0, unixnu_als_diag, "A", d_als_diag);
+
 static int unixnu_dp_ctrl SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
   if (!&sheng_dp_control) return ENOTSUP;
