@@ -1,0 +1,23 @@
+name: GPU correctness probe binary
+on: workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe-build:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile official arm64e GPU correctness probe
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SDK=$(xcrun --sdk macosx --show-sdk-path)
+          xcrun clang -target arm64e-apple-macos27.0 -isysroot "$SDK" -O2 -Wall -Wextra -Werror -fobjc-arc -framework Foundation -framework Metal -framework IOSurface scripts/macos-lab/gpu-correctness-probe.m -Wl,-segalign,0x4000 -o gpu-correctness-probe
+          codesign --force --sign - --timestamp=none --pagesize 4096 gpu-correctness-probe
+          file gpu-correctness-probe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpu-correctness-probe-bin
+          path: gpu-correctness-probe
+          retention-days: 1
