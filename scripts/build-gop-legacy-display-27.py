@@ -833,6 +833,31 @@ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--global
 input_objects += [IRIS_OUT / 'VideoProbe.o', IRIS_OUT / 'VideoToolboxProbe.o', IRIS_OUT / 'IrisMedia.o', IRIS_OUT / 'VtHost.o',
                   IRIS_OUT / 'VtParavirt.late.o']
 print('Video: the iris decoder device and the VideoToolbox host')
+CAM = Path(os.environ.get('QCOM_CAMERA_DIR') or
+           (ROOT / 'drivers/QcomCamera' if (ROOT / 'drivers/QcomCamera').is_dir() else DEVICE / 'drivers/QcomCamera'))
+HAS_UVC = False
+if (CAM / 'include/QcomCamPipeline.h').exists() and (CAM / 'kernel/QcomCameraDarwin.cpp').exists():
+    CAM_OUT = board_dir / 'qcom-camera'
+    CAM_OUT.mkdir(parents=True, exist_ok=True)
+    input_objects += [Path(line.split(' ', 1)[1]) for line in run(['python3', DEVICE / 'scripts/build-qcom-camera.py', CAM, CAM_OUT / 'c',
+        '--tree', ROOT], text=True).splitlines() if line.startswith('OBJ ')]
+    cam_flags = ('-I', str(CAM / 'include'), '-I', str(CAM / 'kernel'), '-Oz')
+    compile_cpp(CAM / 'kernel/QcomCameraDarwin.cpp', CAM_OUT / 'QcomCameraDarwin.o', cam_flags)
+    compile_cpp(KITS / 'CameraProbe.cpp', CAM_OUT / 'CameraProbe.o', cam_flags)
+    input_objects += [CAM_OUT / 'QcomCameraDarwin.o', CAM_OUT / 'CameraProbe.o']
+    if MACOS and BUILD == '26C5035r' and (DEVICE / 'package/ShengVirtualUvc.cpp').exists():
+        import importlib.util
+        uvc_spec = importlib.util.spec_from_file_location('build_sheng_uvc', DEVICE / 'scripts/build-sheng-uvc.py')
+        uvc_mod = importlib.util.module_from_spec(uvc_spec)
+        uvc_spec.loader.exec_module(uvc_mod)
+        input_objects += uvc_mod.build_virtual_uvc(
+            DEVICE, ROOT, CAM, abi['kernelcache_sha256'], compile_cpp,
+            TRIPLE, sdk, llvm, slide, object_symbols, object_vtable, discriminator, require
+        )
+        HAS_UVC = True
+        print('Camera: SM8550 Titan 780 CAMSS + pure-kernel Virtual UVC 1.1 (default on; cam=0 disables)')
+    else:
+        print('Camera: SM8550 Titan 780 CAMSS dual-camera driver (gated by cam=1)')
 print(f'USB: {len(usb_bindings)} original bindings, {usb_vt} and {xhci_vt} match the original diversities')
 # macOS: the board's Ethernet controller en0 (ShengEthernet.cpp), an IOEthernetController of the original IONetworkingFamily compiled with
 # the macOS SDK's public family headers (after the kernel's own, so only IOKit/network comes from there). Its vtable must be the
@@ -1042,6 +1067,14 @@ sources += [ROOT / 'kits/Sm8550Platform' / name for name in ('Sm8550GeniUart.h',
             'dpu/Sm8550Dpu9Catalog.h', 'dpu/Sm8550Dpu9Planes.h', 'dpu/Sm8550Dpu9Color.h', 'dpu/Sm8550Dpu9Sync.h')]
 sources += [KITS / 'VideoProbe.cpp', KITS / 'VideoToolboxProbe.cpp', ROOT / 'scripts/build-qcom-iris.py', IRIS / 'tools/source-lock.json',
             ROOT / 'kits/Sm8550Platform/Sm8550VideoCc.c', ROOT / 'kits/Sm8550Platform/Sm8550AppsSmmu.c']
+if (CAM / 'include/QcomCamPipeline.h').exists() and (CAM / 'kernel/QcomCameraDarwin.cpp').exists():
+    sources += [KITS / 'CameraProbe.cpp', DEVICE / 'scripts/build-qcom-camera.py']
+    if HAS_UVC:
+        sources += [DEVICE / 'package/ShengVirtualUvc.cpp', DEVICE / 'package/ShengUvcProto.h',
+                    DEVICE / 'scripts/build-sheng-uvc.py', DEVICE / 'scripts/usb-uvc-26C5035r.json']
+    sources += [Path(name) for name in json.loads((board_dir / 'qcom-camera/c/report.json').read_text())['source']]
+    for directory in ('include', 'kernel', 'src'):
+        sources += sorted((CAM / directory).rglob('*.h')) + sorted((CAM / directory).glob('*.cpp'))
 sources += [Path(name) for name in json.loads((IRIS_OUT / 'c/report.json').read_text())['source']]
 for directory in ('include', 'kernel', 'src', 'shim'):
     sources += sorted((IRIS / directory).rglob('*.h')) + sorted((IRIS / directory).glob('*.cpp'))

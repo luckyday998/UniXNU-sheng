@@ -402,6 +402,68 @@ static const char d_chg_diag[] BDE_DC = "Read-only battery, charger and MiPPS au
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_charger_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_charger_diag, "A",
             d_chg_diag);
 
+// Read-only live QSH ALS, QRTR, TFTP and FastRPC sensorspd counters; reading never touches hardware or blocks.
+// Read with `sysctl -n kern.unixnu_als_diag`.
+extern volatile int32_t native_als_stats[16] __attribute__((weak_import));
+extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
+extern char native_qrtr_text[96] __attribute__((weak_import));
+extern volatile int32_t native_tftp_stats[8] __attribute__((weak_import));
+extern volatile int32_t native_fastrpc_stats[16] __attribute__((weak_import));
+static int unixnu_als_diag SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  char text[1024];
+  size_t at = 0;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wformat-nonliteral"
+  if (&native_als_stats) {
+    static const char f_als[] BDE_DC =
+      "als: m=%d st=%d n=%d:%d rx=%d err=%d smp=%d tx=%d mlux=%d sm=%d nits=%d upd=%d sup=%d man=%d on=%d txe=%d\n";
+    const volatile int32_t *a = native_als_stats;
+    int n = snprintf(text + at, sizeof text - at, f_als,
+                     a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7],
+                     a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]);
+    if (n > 0) at += (size_t)n < sizeof text - at ? (size_t)n : sizeof text - at - 1;
+  }
+  if (&native_qrtr_stats) {
+    static const char f_qrtr[] BDE_DC =
+      "qrtr: st=%d rx=%d data=%d bad=%d tx=%d ref=%d req=%d ans=%d node=%d svc=%d up=%d dn=%d unrt=%d last=%x\n";
+    const volatile int32_t *q = native_qrtr_stats;
+    int n = snprintf(text + at, sizeof text - at, f_qrtr,
+                     q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7],
+                     q[8], q[9], q[10], q[11], q[12], q[13]);
+    if (n > 0) at += (size_t)n < sizeof text - at ? (size_t)n : sizeof text - at - 1;
+  }
+  if (&native_qrtr_text && native_qrtr_text[0]) {
+    static const char f_qt[] BDE_DC = "qrtr-svc: %.95s\n";
+    int n = snprintf(text + at, sizeof text - at, f_qt, native_qrtr_text);
+    if (n > 0) at += (size_t)n < sizeof text - at ? (size_t)n : sizeof text - at - 1;
+  }
+  if (&native_tftp_stats) {
+    static const char f_tftp[] BDE_DC =
+      "tftp: att=%d rrq=%d wrq=%d srv=%d eno=%d rx=%d\n";
+    const volatile int32_t *t = native_tftp_stats;
+    int n = snprintf(text + at, sizeof text - at, f_tftp,
+                     t[0], t[1], t[2], t[3], t[4], t[5]);
+    if (n > 0) at += (size_t)n < sizeof text - at ? (size_t)n : sizeof text - at - 1;
+  }
+  if (&native_fastrpc_stats) {
+    static const char f_frpc[] BDE_DC =
+      "fastrpc: st=%d rv=%d cb=%d rx=%d flis=%d hit=%d miss=%d wr=%d dma=%x heap=%x up=%d def=%d tx=%d sc=%x h=%x ro=%d\n";
+    const volatile int32_t *f = native_fastrpc_stats;
+    int n = snprintf(text + at, sizeof text - at, f_frpc,
+                     f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7],
+                     f[8], f[9], f[10], f[11], f[12], f[13], f[14], f[15]);
+    if (n > 0) at += (size_t)n < sizeof text - at ? (size_t)n : sizeof text - at - 1;
+  }
+#pragma clang diagnostic pop
+  if (!at) return ENOTSUP;
+  text[at] = 0;
+  return SYSCTL_OUT(req, text, at + 1);
+}
+static const char d_als_diag[] BDE_DC = "Read-only QSH ALS, QRTR, TFTP and FastRPC sensorspd telemetry";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_als_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_als_diag, "A",
+            d_als_diag);
+
 // The cached CPU sampler is independent of diagnostic export; reading never polls hardware or starts the governor.
 #include "CpuFreqSnapshot.h"
 extern size_t sheng_cpufreq_snapshot_text(char *, size_t) __attribute__((weak_import));
@@ -719,62 +781,6 @@ static int unixnu_dp_status SYSCTL_HANDLER_ARGS {
 static const char d_dp_status[] BDE_DC = "USB-C DisplayPort Alt-Mode status, DPCD, link training, and EDID modes (dp=1/2/3)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_dp_status, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
             NULL, 0, unixnu_dp_status, "A", d_dp_status);
-
-extern volatile int32_t native_als_stats[16] __attribute__((weak_import));
-static int unixnu_als_diag SYSCTL_HANDLER_ARGS {
-#pragma unused(arg1, arg2)
-  if (!&native_als_stats) return ENOTSUP;
-  int32_t s[16];
-  for (unsigned i = 0; i < 16; i++) {
-    s[i] = __atomic_load_n(&native_als_stats[i], __ATOMIC_RELAXED);
-  }
-  char text[384];
-  const int n = snprintf(text, sizeof text,
-      "mode=%d stage=%d node=%d port=%d rx=%d parseerr=%d samples=%d txreq=%d millilux=%d milli_nits=%d target_nits=%d updates=%d suppressed=%d manual=%d display_active=%d txerr=%d\n",
-      s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15]);
-  if (n <= 0) return ENOTSUP;
-  const size_t len = (size_t)n < sizeof text ? (size_t)n : sizeof text - 1;
-  return SYSCTL_OUT(req, text, len);
-}
-static const char d_als_diag[] BDE_DC = "Ambient light sensor driver stage, sample counts, lux and backlight target";
-SYSCTL_PROC(_kern, OID_AUTO, unixnu_als_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-            NULL, 0, unixnu_als_diag, "A", d_als_diag);
-extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
-extern char native_qrtr_text[96] __attribute__((weak_import));
-extern volatile int32_t native_adsp_stats[16] __attribute__((weak_import));
-extern char native_adsp_text[96] __attribute__((weak_import));
-extern volatile int32_t native_fastrpc_stats[16] __attribute__((weak_import));
-extern volatile int32_t native_tftp_stats[8] __attribute__((weak_import));
-static int unixnu_comm_diag SYSCTL_HANDLER_ARGS {
-#pragma unused(arg1, arg2)
-  if (!&native_qrtr_stats && !&native_adsp_stats) return ENOTSUP;
-  int32_t q[16] = {0}, a[16] = {0}, f[16] = {0}, t[8] = {0};
-  char qt[96] = {0}, at[96] = {0};
-  if (&native_qrtr_stats) for (unsigned i = 0; i < 16; i++) q[i] = __atomic_load_n(&native_qrtr_stats[i], __ATOMIC_RELAXED);
-  if (&native_adsp_stats) for (unsigned i = 0; i < 16; i++) a[i] = __atomic_load_n(&native_adsp_stats[i], __ATOMIC_RELAXED);
-  if (&native_qrtr_text) for (unsigned i = 0; i < 95; i++) qt[i] = __atomic_load_n(&native_qrtr_text[i], __ATOMIC_RELAXED);
-  if (&native_adsp_text) for (unsigned i = 0; i < 95; i++) at[i] = __atomic_load_n(&native_adsp_text[i], __ATOMIC_RELAXED);
-  if (&native_fastrpc_stats) for (unsigned i = 0; i < 16; i++) f[i] = __atomic_load_n(&native_fastrpc_stats[i], __ATOMIC_RELAXED);
-  if (&native_tftp_stats) for (unsigned i = 0; i < 8; i++) t[i] = __atomic_load_n(&native_tftp_stats[i], __ATOMIC_RELAXED);
-  char text[1536];
-  const int n = snprintf(text, sizeof text,
-      "qrtr stage=%d rx_packets=%d rx_data=%d rx_bad=%d tx_packets=%d tx_refused=%d locator_reqs=%d answers=%d dsp_node=%d remotes=%d linkups=%d linkdowns=%d unrouted=%d lastloc=0x%x\n"
-      "qrtr_services=%s\n"
-      "adsp st=%d err=%d irq=%d slave=0x%x items=0x%x qmp=0x%x rsc=0x%x fwK=%d rdy_ms=%d rx=%d tx=%d ch=0x%x unk=%d scm=%d votes=0x%x\n"
-      "adsp_note=%s\n"
-      "fastrpc stage=%d rv=%d smmu_cb=%d rx=%d flis=%d hits=%d misses=%d writes=%d dma=0x%x heap=0x%x ch_up=%d def=0x%x tx=%d sc=%d handle=%d ro=%d\n"
-      "tftp attached=%d rrq=%d wrq=%d served=%d enoent=%d rx=%d [6]=%d [7]=%d\n",
-      q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], q[11], q[12], (unsigned)q[13], qt,
-      a[0], a[1], a[2], (unsigned)a[3], (unsigned)a[4], (unsigned)a[5], (unsigned)a[6], a[7], a[8], a[9], a[10], (unsigned)a[11], a[12], a[13], (unsigned)a[14], at,
-      f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], (unsigned)f[8], (unsigned)f[9], f[10], (unsigned)f[11], f[12], f[13], (unsigned)f[14], f[15],
-      t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7]);
-  if (n <= 0) return ENOTSUP;
-  const size_t len = (size_t)n < sizeof text ? (size_t)n : sizeof text - 1;
-  return SYSCTL_OUT(req, text, len);
-}
-static const char d_comm_diag[] BDE_DC = "IPC router link, service discovery and ADSP boot counters";
-SYSCTL_PROC(_kern, OID_AUTO, unixnu_comm_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-            NULL, 0, unixnu_comm_diag, "A", d_comm_diag);
 
 static int unixnu_dp_ctrl SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
