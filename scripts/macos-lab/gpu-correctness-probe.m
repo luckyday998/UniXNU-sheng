@@ -88,6 +88,44 @@ static BOOL compounds(id<MTLDevice> device) {
     return ok && lookup && isfinite(answer[0]) && isfinite(answer[1]) && answer[0]==0 && answer[1]==32;
 }
 
+static BOOL diagnosticHalf(id<MTLDevice> device) {
+    NSString *source=@"#include <metal_stdlib>\n"
+        @"using namespace metal;\n"
+        @"kernel void diag(device const float4 *in [[buffer(0)]],device float *out [[buffer(1)]]) {"
+        @"half4 a=half4(in[0]); half4 b=half4(in[1]);"
+        @"out[0]=float(mix(a.x,a.y,a.z)); out[1]=float(dot(b.xy,b.zw));"
+        @"out[2]=float(dot(half2(1,2),half2(3,4)));"
+        @"out[3]=float(dot(b.xy*0.5h,b.zw*0.5h));"
+        @"out[4]=float(dot(float2(b.xy),float2(b.zw)));"
+        @"out[5]=float(b.x*b.z); out[6]=float(b.y*b.w);"
+        @"out[7]=float(fma(b.x,b.z,b.y*b.w)); out[8]=float(b.x*b.z+b.y*b.w);"
+        @"out[9]=float(b.x+b.y); out[10]=float(b.x*b.y); out[11]=float(dot(b.xy,b.zw*0.5h)); }";
+    MTLCompileOptions *options=[MTLCompileOptions new];
+    options.mathMode=MTLMathModeSafe;
+    options.mathFloatingPointFunctions=MTLMathFloatingPointFunctionsPrecise;
+    NSError *error=nil;
+    id<MTLLibrary> library=[device newLibraryWithSource:source options:options error:&error];
+    if(!library){printf("diag-half library error=%s\n",error.description.UTF8String);return NO;}
+    id<MTLFunction> function=[library newFunctionWithName:@"diag"];
+    id<MTLComputePipelineState> pipeline=function?[device newComputePipelineStateWithFunction:function error:&error]:nil;
+    if(!pipeline){printf("diag-half pipeline error=%s\n",error.description.UTF8String);return NO;}
+    const float values[]={-60000,60000,0.5,0,1,256,-65504,256};
+    id<MTLBuffer> input=[device newBufferWithBytes:values length:sizeof values options:MTLResourceStorageModeShared];
+    id<MTLBuffer> output=[device newBufferWithLength:64 options:MTLResourceStorageModeShared];
+    id<MTLCommandQueue> queue=[device newCommandQueue];
+    id<MTLCommandBuffer> command=[queue commandBuffer];
+    id<MTLComputeCommandEncoder> compute=[command computeCommandEncoder];
+    for(NSUInteger i=0;i<16;++i)((float *)output.contents)[i]=NAN;
+    [compute setComputePipelineState:pipeline];
+    [compute setBuffer:input offset:0 atIndex:0]; [compute setBuffer:output offset:0 atIndex:1];
+    [compute dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];
+    [compute endEncoding];
+    [command commit]; [command waitUntilCompleted];
+    printf("diag-half status=%lu\n",(unsigned long)command.status);
+    for(NSUInteger i=0;i<12;++i)printf("diag-half out[%lu]=%g\n",(unsigned long)i,((float *)output.contents)[i]);
+    return command.status==MTLCommandBufferStatusCompleted;
+}
+
 static BOOL heaps(id<MTLDevice> device) {
     BOOL ok=YES;
     for(unsigned optimized=0;optimized<2;++optimized) {
@@ -102,6 +140,7 @@ static BOOL heaps(id<MTLDevice> device) {
         id<MTLTexture> view=[texture newTextureViewWithPixelFormat:texture.pixelFormat];
         BOOL placed=footprint.size && footprint.align && texture && texture.heap==heap && texture.allocatedSize<=heap.size
             && texture.allowGPUOptimizedContents==(BOOL)optimized && view && view.allowGPUOptimizedContents==(BOOL)optimized;
+        printf("diag-heap optimized=%u heapSize=%lu usedSize=%lu texAllocated=%lu texHeapMatch=%d texAllow=%d viewAllow=%d footprintSize=%lu footprintAlign=%lu\n",optimized,(unsigned long)heap.size,(unsigned long)heap.usedSize,(unsigned long)texture.allocatedSize,texture&&texture.heap==heap,texture?(int)texture.allowGPUOptimizedContents:-1,view?(int)view.allowGPUOptimizedContents:-1,(unsigned long)footprint.size,(unsigned long)footprint.align);
         printf("correctness exact-heap optimized=%u bytes=%lu align=%lu result=%s\n",optimized,
                (unsigned long)footprint.size,(unsigned long)footprint.align,placed?"pass":"FAIL");
         ok=placed && ok;
@@ -119,7 +158,7 @@ int main(int argc,const char **argv) {
         BOOL ok=imports(device);
         ok=heaps(device) && ok;
         if(strcmp(argv[1],"--cache-only") && strcmp(argv[1],"--all"))return 2;
-        if(!strcmp(argv[1],"--all"))ok=compounds(device) && ok;
+        if(!strcmp(argv[1],"--all")){ ok=compounds(device) && ok; diagnosticHalf(device); }
         return ok?0:1;
     }
 }
