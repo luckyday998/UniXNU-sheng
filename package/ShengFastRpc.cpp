@@ -41,12 +41,6 @@ constexpr uint32_t kFrpcSid1 = 0x1063u;
 constexpr uint32_t kFrpcRxMax = 256u;
 constexpr uint32_t kFrpcRxQueue = 8u;
 constexpr size_t   kHeapBytes = FLIS_HEAP_MIN_BYTES; /* 256 KiB */
-/* Dedicated low DRAM from board.toml owned_memory_outside_reserved.  The
- * generic allocator may return only high physical addresses here, but the
- * sensor PD's FastRPC arguments carry a 32-bit DMA address. */
-constexpr uint64_t kLowDmaPa = 0xd0020000ull;
-constexpr uint64_t kLowHeapPa = 0xd0030000ull;
-constexpr uint64_t kLowReservedEnd = 0xd0070000ull;
 constexpr uint32_t kAllocMagic = 0x534e5356u; /* 'SNSV' */
 
 struct AllocHdr {
@@ -348,41 +342,6 @@ bool mapSmmuComputeCb3()
     return true;
 }
 
-bool allocReservedLow(DmaBuf &d, size_t bytes, uint32_t which)
-{
-    const uint64_t pa = which == 1u ? kLowDmaPa : kLowHeapPa;
-    if (!bytes || pa < kLowDmaPa || pa + bytes > kLowReservedEnd) {
-        native_fastrpc_stats[2] = static_cast<int32_t>(which * 100 + 50);
-        return false;
-    }
-    IODeviceMemory *mem = IODeviceMemory::withRange(pa, bytes);
-    if (!mem) {
-        native_fastrpc_stats[2] = static_cast<int32_t>(which * 100 + 51);
-        return false;
-    }
-    IOMemoryMap *map = mem->map(kIOMapAnywhere | kIOMapInhibitCache);
-    mem->release();
-    if (!map) {
-        native_fastrpc_stats[2] = static_cast<int32_t>(which * 100 + 52);
-        return false;
-    }
-    uint8_t *va = reinterpret_cast<uint8_t *>(map->getVirtualAddress());
-    if (!va) {
-        map->release();
-        native_fastrpc_stats[2] = static_cast<int32_t>(which * 100 + 53);
-        return false;
-    }
-    d.desc = nullptr;
-    d.map = map;
-    d.va = va;
-    d.pa = pa;
-    d.bytes = bytes;
-    memset(va, 0, bytes);
-    cleanInvPoC(va, bytes);
-    native_fastrpc_stats[2] = 0;
-    return true;
-}
-
 bool allocDma32(DmaBuf &d, size_t bytes, uint32_t which)
 {
     // Try the required 32-bit DMA mask first. Some early-boot allocations can
@@ -608,14 +567,12 @@ void fastrpcThread(void *, wait_result_t)
     /* Allow early boot SMMU users (Wi-Fi, UFS, Touch, BT, Audio, Video) to finish first. */
     IOSleep(4000);
 
-    if (!allocReservedLow(gFrpc.dma, QCOM_FASTRPC_PAGE_SIZE, 1u) &&
-        !allocDma32(gFrpc.dma, QCOM_FASTRPC_PAGE_SIZE, 1u)) {
+    if (!allocDma32(gFrpc.dma, QCOM_FASTRPC_PAGE_SIZE, 1u)) {
         native_fastrpc_stats[0] = -1;
         return;
     }
     native_fastrpc_stats[8] = static_cast<int32_t>(gFrpc.dma.pa & 0xffffffffull);
-    if (!allocReservedLow(gFrpc.heap, kHeapBytes, 2u) &&
-        !allocDma32(gFrpc.heap, kHeapBytes, 2u)) {
+    if (!allocDma32(gFrpc.heap, kHeapBytes, 2u)) {
         native_fastrpc_stats[0] = -1;
         return;
     }
