@@ -342,39 +342,61 @@ bool mapSmmuComputeCb3()
     return true;
 }
 
-bool allocDma32(DmaBuf &d, size_t bytes)
+bool allocDma32(DmaBuf &d, size_t bytes, uint32_t which)
 {
-    d.desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-        kernel_task,
-        static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
-        bytes, 0xfffff000ull);
-    if (!d.desc) return false;
-    if (d.desc->prepare() != kIOReturnSuccess) {
-        d.desc->release();
-        d.desc = nullptr;
-        return false;
+    // Try the required 32-bit DMA mask first. Some early-boot allocations can
+    // only be met from the unrestricted pool; accept that only if its PA is
+    // still below 4 GiB. On failure, record the path and IOReturn in otherwise
+    // unused FastRPC counters (which=1 dma,2 heap; code=which*100+mask*10+step).
+    static const uint64_t masks[2] = {0xfffff000ull, 0xfffffffffffff000ull};
+    for (uint32_t m = 0; m < 2; ++m) {
+        IOBufferMemoryDescriptor *desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+            kernel_task,
+            static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
+            bytes, masks[m]);
+        native_fastrpc_stats[2] = static_cast<int32_t>(which * 100 + m * 10 + 1);
+        if (!desc) continue;
+        const IOReturn pr = desc->prepare();
+        native_fastrpc_stats[3] = static_cast<int32_t>(pr);
+        if (pr != kIOReturnSuccess) {
+            native_fastrpc_stats[2] = static_cast<int32_t>(which * 100 + m * 10 + 2);
+            desc->release();
+            continue;
+        }
+        IOByteCount segLen = 0;
+        const addr64_t pa = desc->getPhysicalSegment(0, &segLen, kIOMemoryMapperNone);
+        native_fastrpc_stats[4] = static_cast<int32_t>(pa & 0xffffffffull);
+        native_fastrpc_stats[5] = static_cast<int32_t>(pa >> 32);
+        native_fastrpc_stats[6] = static_cast<int32_t>(segLen);
+        int bad = 0;
+        if (!pa) bad = 3;
+        else if (pa + bytes > 0x100000000ull) bad = 4;
+        else if (segLen < bytes) bad = 5;
+        else if ((pa & 0xfffu) != 0u) bad = 6;
+        if (bad) {
+            native_fastrpc_stats[2] = static_cast<int32_t>(which * 100 + m * 10 + bad);
+            desc->complete();
+            desc->release();
+            continue;
+        }
+        IOMemoryMap *map = desc->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache);
+        if (!map) {
+            native_fastrpc_stats[2] = static_cast<int32_t>(which * 100 + m * 10 + 7);
+            desc->complete();
+            desc->release();
+            continue;
+        }
+        d.desc = desc;
+        d.map = map;
+        d.va = reinterpret_cast<uint8_t *>(map->getVirtualAddress());
+        d.pa = static_cast<uint64_t>(pa);
+        d.bytes = bytes;
+        memset(d.va, 0, bytes);
+        cleanInvPoC(d.va, bytes);
+        native_fastrpc_stats[2] = 0;
+        return true;
     }
-    IOByteCount segLen = 0;
-    const addr64_t pa = d.desc->getPhysicalSegment(0, &segLen, kIOMemoryMapperNone);
-    if (!pa || pa + bytes > 0x100000000ull || segLen < bytes || (pa & 0xfffu) != 0u) {
-        d.desc->complete();
-        d.desc->release();
-        d.desc = nullptr;
-        return false;
-    }
-    d.map = d.desc->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache);
-    if (!d.map) {
-        d.desc->complete();
-        d.desc->release();
-        d.desc = nullptr;
-        return false;
-    }
-    d.va = reinterpret_cast<uint8_t *>(d.map->getVirtualAddress());
-    d.pa = static_cast<uint64_t>(pa);
-    d.bytes = bytes;
-    memset(d.va, 0, bytes);
-    cleanInvPoC(d.va, bytes);
-    return true;
+    return false;
 }
 
 int flisReadCb(void *ctx, const char *path, uint8_t **outBuf, uint32_t *outLen)
@@ -545,11 +567,15 @@ void fastrpcThread(void *, wait_result_t)
     /* Allow early boot SMMU users (Wi-Fi, UFS, Touch, BT, Audio, Video) to finish first. */
     IOSleep(4000);
 
-    if (!allocDma32(gFrpc.dma, QCOM_FASTRPC_PAGE_SIZE) || !allocDma32(gFrpc.heap, kHeapBytes)) {
+    if (!allocDma32(gFrpc.dma, QCOM_FASTRPC_PAGE_SIZE, 1u)) {
         native_fastrpc_stats[0] = -1;
         return;
     }
     native_fastrpc_stats[8] = static_cast<int32_t>(gFrpc.dma.pa & 0xffffffffull);
+    if (!allocDma32(gFrpc.heap, kHeapBytes, 2u)) {
+        native_fastrpc_stats[0] = -1;
+        return;
+    }
     native_fastrpc_stats[9] = static_cast<int32_t>(gFrpc.heap.pa & 0xffffffffull);
 
     if (!mapSmmuComputeCb3()) {
