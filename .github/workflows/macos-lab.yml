@@ -286,7 +286,7 @@ jobs:
             --ram "${{ inputs.ram }}" \
             --gpu-backend native \
             --unixnu ../UniXNU \
-            --uefi ../uefi-sheng
+            --uefi ../uefi-sheng \
             --target RELEASE
 
       - name: Build root storage
