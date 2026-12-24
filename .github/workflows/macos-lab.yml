@@ -287,6 +287,7 @@ jobs:
             --gpu-backend native \
             --unixnu ../UniXNU \
             --uefi ../uefi-sheng
+            --target RELEASE
 
       - name: Build root storage
         if: inputs.root_storage
