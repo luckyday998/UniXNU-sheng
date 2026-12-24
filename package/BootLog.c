@@ -532,6 +532,7 @@ extern volatile uint32_t native_adreno_view_diag[6] __attribute__((weak_import))
 extern int boot_reset_probe(char *, unsigned) __attribute__((weak_import));
 extern int boot_reset_bootloader(char *, unsigned) __attribute__((weak_import));
 extern int boot_reset_mark_bootloader(char *, unsigned) __attribute__((weak_import));
+extern int boot_reset_mark_normal(char *, unsigned) __attribute__((weak_import));
 extern int reboot_kernel(int howto, char *message);
 // The orderly reboot of autoreset-clean (below): RB_AUTOBOOT, not RB_QUICK, so every process gets SIGTERM before the restart.
 static void clean_reboot(void *arg, wait_result_t result) {
@@ -3455,7 +3456,7 @@ static void boot_reset_arm(void) {
   PE_parse_boot_argn("uefi-watchdog", &inherited, sizeof inherited);
   if ((autoreset || inherited) && &boot_reset_probe &&
       boot_reset_probe(boot_log_reset_probe_text, sizeof boot_log_reset_probe_text) == 0) {
-    if (autoreset && &boot_reset_mark_bootloader) boot_reset_mark_bootloader(boot_log_reset_mark, sizeof boot_log_reset_mark);
+    if (&boot_reset_mark_bootloader) boot_reset_mark_bootloader(boot_log_reset_mark, sizeof boot_log_reset_mark);
     if (&boot_reset_watchdog) boot_reset_watchdog(autoreset ? autoreset + 30 : 0, boot_log_reset_watchdog, sizeof boot_log_reset_watchdog);
   }
 }

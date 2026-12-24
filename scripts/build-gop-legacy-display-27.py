@@ -860,8 +860,9 @@ for i in range(xhci_abi.get('base_slots', 168), len(xhci_slots)):
 xhci_header += f'}};\nstatic_assert(sizeof(AppleUSBXHCI)=={xhci_abi["instance_size"]},"Original controller instance size");\n'
 (USB_OUT / 'OriginalUsbXhciABI.h').write_text(xhci_header)
 usb_flags = ('-I', str(USB_OUT), '-I', str(USB), '-I', str(KITS))
-compile_cpp(USB / 'QcomDwc3.cpp', USB_OUT / 'QcomDwc3.o', usb_flags)
-compile_cpp(KITS / 'UsbProbe.cpp', USB_OUT / 'UsbProbe.o', usb_flags)
+# Both objects live in the size-constrained prelink text. compile_cpp appends -Os, so -Oz last overrides it.
+compile_cpp(USB / 'QcomDwc3.cpp', USB_OUT / 'QcomDwc3.o', usb_flags + ('-Oz',))
+compile_cpp(KITS / 'UsbProbe.cpp', USB_OUT / 'UsbProbe.o', usb_flags + ('-Oz',))
 usb_raw = (USB_OUT / 'QcomDwc3.o').read_bytes()
 usb_found = object_symbols(usb_raw)
 usb_bindings = {n: int(v, 16) + slide for n, v in usb_abi['bindings'].items()}

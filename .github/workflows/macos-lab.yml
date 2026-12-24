@@ -7,6 +7,18 @@ on:
         description: UniXNU core branch or commit (empty matches this branch if present, else main)
         type: string
         default: ""
+      core_repository:
+        description: UniXNU core repository (our fork carries the verified sheng kernel fixes)
+        type: string
+        default: luckyday998/UniXNU
+      native_metal_repository:
+        description: NativeMetal repository (diagnostic fork override)
+        type: string
+        default: UniXNU/NativeMetal
+      native_metal_ref:
+        description: NativeMetal branch or commit (empty uses this branch when present)
+        type: string
+        default: ""
       page_size:
         description: CPU page size (16k default 16K/4K hybrid; 4k optional)
         type: choice
@@ -60,6 +72,9 @@ jobs:
         id: refs
         env:
           INPUT_CORE_REF: ${{ inputs.core_ref }}
+          CORE_REPO: ${{ inputs.core_repository }}
+          INPUT_NATIVEMETAL_REF: ${{ inputs.native_metal_ref }}
+          NATIVEMETAL_REPO: ${{ inputs.native_metal_repository }}
           BRANCH_NAME: ${{ github.ref_name }}
           PAGE_SIZE: ${{ inputs.page_size }}
         run: |
@@ -76,8 +91,8 @@ jobs:
               echo "main"
             fi
           }
-          CORE_REF=$(resolve_ref "UniXNU/UniXNU" "$INPUT_CORE_REF")
-          NATIVEMETAL_REF=$(resolve_ref "UniXNU/NativeMetal" "")
+          CORE_REF=$(resolve_ref "$CORE_REPO" "$INPUT_CORE_REF")
+          NATIVEMETAL_REF=$(resolve_ref "$NATIVEMETAL_REPO" "$INPUT_NATIVEMETAL_REF")
           CFG_DIR=$([ "$PAGE_SIZE" = "4k" ] && echo "sheng_macos_4k" || echo "sheng_macos")
           DEFCONFIG=$([ "$PAGE_SIZE" = "4k" ] && echo "sheng_macos_4k_defconfig" || echo "sheng_macos_defconfig")
           {
@@ -96,21 +111,21 @@ jobs:
       - name: Check out core sources
         uses: actions/checkout@v4
         with:
-          repository: UniXNU/UniXNU
+          repository: ${{ inputs.core_repository }}
           ref: ${{ steps.refs.outputs.core_ref }}
           path: UniXNU
           submodules: recursive
       - name: Check out NativeMetal sources
         uses: actions/checkout@v4
         with:
-          repository: UniXNU/NativeMetal
+          repository: ${{ inputs.native_metal_repository }}
           ref: ${{ steps.refs.outputs.nativemetal_ref }}
           path: NativeMetal
       - name: Check out firmware sources
         uses: actions/checkout@v4
         with:
           repository: UniXNU/uefi-sheng
-          ref: 5ab39e04dc2a06476681588376efde1631f2bb33
+          ref: f8cd5789f33614fabee0901fbb512b050efbaa58
           path: uefi-sheng
           submodules: false
       - uses: actions/setup-python@v5
@@ -213,6 +228,39 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/xnu-work
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/fakeroot
             ${{ steps.refs.outputs.work_dir }}/tree/build/xnu
+
+      - name: Restore installed Data seed
+        if: ${{ !inputs.root_storage }}
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          python3 - <<'PY'
+          import gzip, hashlib, os
+          from pathlib import Path
+          encrypted=Path('device/.github/runtime-data-9259.enc').read_bytes()
+          key=hashlib.pbkdf2_hmac('sha256',os.environ['UNIXNU_LAB_PASSWORD'].encode(),b'unixnu-sheng-owner-data-92594618-v1',100000,dklen=32)
+          plain=bytearray()
+          for counter in range((len(encrypted)+31)//32):
+              block=hashlib.sha256(key+counter.to_bytes(8,'little')).digest()
+              plain.extend(a^b for a,b in zip(encrypted[counter*32:(counter+1)*32],block))
+          data=gzip.decompress(bytes(plain))
+          digest=hashlib.sha256(data).hexdigest()
+          expected='0a4916c4428c6719a2a986df0b7abbee9e681cbfb48986cf0dff635b5062dce9'
+          if digest != expected:
+              raise SystemExit('restored Data seed sha256 mismatch: '+digest)
+          dst=Path(os.environ['WORK_DIR'])/'runtime/data.dbr'
+          dst.parent.mkdir(parents=True,exist_ok=True)
+          dst.write_bytes(data)
+          print('Installed Data seed restored:',dst,digest,len(data))
+          PY
+
+      - name: Apply verified sheng USB host driver and source-role fixes
+        run: |
+          cp device/.github/qcom-dwc3/QcomDwc3.cpp device/drivers/QcomDwc3/QcomDwc3.cpp
+          cp device/.github/qcom-dwc3/QcomUcsi.h device/drivers/QcomDwc3/QcomUcsi.h
+          sha256sum device/drivers/QcomDwc3/QcomDwc3.cpp device/drivers/QcomDwc3/QcomUcsi.h
+          grep -q 'static constexpr int kSources = 4' device/drivers/QcomDwc3/QcomDwc3.cpp
+          grep -q 'source_requested' device/drivers/QcomDwc3/QcomUcsi.h
 
       - name: Prepare installation
         working-directory: UniXNU

@@ -40,7 +40,11 @@ static uint64_t psci(uint64_t fid, uint64_t a1) {
 }
 
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+static int pon_set_type(uint8_t type, char *text, unsigned cap);
+static int pon_read_type(uint8_t *type);
+static void pon_prepare(void);
 static int platform_off_available, platform_reset_available;
+static void boot_reset_clear_bootloader(void);
 static int platform_power_invoke(uint32_t fid) {
   const int64_t status = (int64_t)psci(fid, 0);
   // A completed PSCI transition never returns to this kernel.
@@ -48,14 +52,38 @@ static int platform_power_invoke(uint32_t fid) {
   return -1;
 }
 static int platform_halt_restart(unsigned type) {
+  char text[160];
   IOLog("[power] platform request %u off=%d reset=%d\n", type,
         platform_off_available, platform_reset_available);
+  if (type == kPERestartCPU || type == kPEHaltCPU) {
+    boot_reset_clear_bootloader();
+  }
+  if (type == kPEHaltCPU || type == kPEUPSDelayHaltCPU) {
+    // Gunyah's SYSTEM_OFF and SYSTEM_RESET both drop PS_HOLD; the PMIC decides from the PS_HOLD reset type.
+    // The bootloader leaves a reset type, so Android first writes SHUTDOWN and then drops PS_HOLD. Do the same.
+    const int pon = pon_set_type(BR_PON_TYPE_SHUTDOWN, text, sizeof text);
+    IOLog("[power] shutdown: %s\n", text);
+    if (pon == 0) {
+      (void)platform_power_invoke(BootPowerOff);
+      // SYSTEM_OFF returned: SYSTEM_RESET also drops PS_HOLD, now with type SHUTDOWN, so the PMIC powers off.
+      (void)platform_power_invoke(BootPowerReset);
+      return -1;
+    }
+  } else if (type == kPERestartCPU) {
+    uint8_t current = 0;
+    if (pon_read_type(&current) == 0 && (current == BR_PON_TYPE_SHUTDOWN || current == BR_PON_TYPE_DVDD_SHUTDOWN)) {
+      IOLog("[power] restart: PS_HOLD type %u is a shutdown, setting hard reset\n", current);
+      (void)pon_set_type(BR_PON_TYPE_HARD_RESET, text, sizeof text);
+      IOLog("[power] restart: %s\n", text);
+    }
+  }
   return boot_power_dispatch(type, platform_off_available, platform_reset_available,
                              platform_power_invoke);
 }
 void boot_reset_install_platform(void) {
   platform_off_available = (int32_t)psci(PsciFeatures, BootPowerOff) >= 0;
   platform_reset_available = (int32_t)psci(PsciFeatures, BootPowerReset) >= 0;
+  pon_prepare();
   int (*expected)(unsigned) = NULL;
   const int installed = __atomic_compare_exchange_n(&PE_halt_restart, &expected,
       platform_halt_restart, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
@@ -83,8 +111,8 @@ static void unmap_all(struct reset_maps *m) {
   if (m->chn) ml_io_unmap((vm_offset_t)m->chn, (vm_size_t)m->chn_size);
   memset(m, 0, sizeof *m);
 }
-// Maps the arbiter, finds the SDAM's APID and maps its observer (and, when asked, read/write) channels. 0 = ready.
-static int open_maps(struct reset_maps *m, int want_write) {
+// Maps the arbiter, finds a peripheral's APID and maps its observer (and, when asked, read/write) channels. 0 = ready.
+static int open_maps_ppid(struct reset_maps *m, int want_write, uint32_t ppid) {
   const uint64_t mask = boot_reset_page_size() - 1u;
   const uint64_t cnfg_off = (uint64_t)SpmiCnfg & mask;
   const uint64_t cnfg_base = (uint64_t)SpmiCnfg & ~mask;
@@ -98,7 +126,7 @@ static int open_maps(struct reset_maps *m, int want_write) {
   if (!m->core_map || !m->cnfg_map) return 1;
   m->a.core = m->core_map;
   m->a.cnfg = (volatile uint32_t *)((volatile uint8_t *)m->cnfg_map + cnfg_off);
-  m->find = br_find(&m->a, &m->f);
+  m->find = br_find_ppid(&m->a, &m->f, ppid);
   if (m->find) return 2;
   m->obs_size = boot_reset_page_round((uint64_t)BR_OBS_APID_STRIDE * ((uint64_t)m->f.apid + 1));
   m->obs = map(SpmiObsrvr, m->obs_size);
@@ -110,6 +138,68 @@ static int open_maps(struct reset_maps *m, int want_write) {
   }
   return 0;
 }
+
+static int open_maps(struct reset_maps *m, int want_write) {return open_maps_ppid(m, want_write, BR_SDAM_PPID);}
+
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+// PMK8550 PON_PBS, kept mapped from early boot: the shutdown path must not map memory or allocate.
+struct pon_keep {
+  struct reset_maps m;
+  int ready;
+};
+static struct pon_keep pon;
+static void pon_prepare(void) {
+  struct reset_maps m;
+  uint8_t type = 0, subtype = 0, ctl = 0, ctl2 = 0;
+  int rc = open_maps_ppid(&m, 1, BR_PON_PPID);
+  if (rc) {
+    IOLog("[power] PON unavailable: open=%d find=%d\n", rc, m.find);
+    unmap_all(&m);
+    return;
+  }
+  if (m.f.owner != m.a.ee) {
+    IOLog("[power] PON unavailable: apid %d is owned by EE %d\n", m.f.apid, m.f.owner);
+    unmap_all(&m);
+    return;
+  }
+  rc = br_read8(m.obs, &m.a, m.f.apid, BR_PON_TYPE, &type);
+  if (!rc) rc = br_read8(m.obs, &m.a, m.f.apid, BR_PON_SUBTYPE, &subtype);
+  if (rc || type != BR_PON_TYPE_PON || (subtype != BR_PON_SUBTYPE_GEN3_PBS && subtype != BR_PON_SUBTYPE_GEN3_HLOS)) {
+    IOLog("[power] PON unavailable: read=%d type %02x subtype %02x (need PON GEN3)\n", rc, type, subtype);
+    unmap_all(&m);
+    return;
+  }
+  const int r1 = br_read8(m.obs, &m.a, m.f.apid, BR_PON_PS_HOLD_RST_CTL, &ctl);
+  const int r2 = br_read8(m.obs, &m.a, m.f.apid, BR_PON_PS_HOLD_RST_CTL2, &ctl2);
+  pon.m = m;
+  pon.ready = 1;
+  IOLog("[power] PON ready: apid %d subtype %02x ctl %02x (type %u) ctl2 %02x (enabled=%d) read=%d/%d\n",
+        m.f.apid, subtype, ctl, (unsigned)(ctl & BR_PON_TYPE_MASK), ctl2, (ctl2 & BR_PON_RESET_EN) != 0, r1, r2);
+}
+static int pon_read_type(uint8_t *type) {
+  if (!pon.ready) return -1;
+  uint8_t v = 0;
+  const int rc = br_read8(pon.m.obs, &pon.m.a, pon.m.f.apid, BR_PON_PS_HOLD_RST_CTL, &v);
+  if (rc) return -2;
+  *type = v & BR_PON_TYPE_MASK;
+  return 0;
+}
+static int pon_set_type(uint8_t type, char *text, unsigned cap) {
+  if (!pon.ready) {snprintf(text, cap, "PON not available"); return 1;}
+  uint8_t ctl_before = 0, ctl_after = 0, dis_before = 0, dis_after = 0, en_before = 0, en_after = 0;
+  // qpnp_pon_reset_config: disable, 500 us, write the type, enable again even when the type write failed.
+  const int disable = br_update8(pon.m.obs, pon.m.chn, &pon.m.a, pon.m.f.apid,
+                                 BR_PON_PS_HOLD_RST_CTL2, BR_PON_RESET_EN, 0, &dis_before, &dis_after);
+  delay(500);
+  const int change = disable ? -1 : br_update8(pon.m.obs, pon.m.chn, &pon.m.a, pon.m.f.apid,
+                                               BR_PON_PS_HOLD_RST_CTL, BR_PON_TYPE_MASK, type, &ctl_before, &ctl_after);
+  const int enable = br_update8(pon.m.obs, pon.m.chn, &pon.m.a, pon.m.f.apid,
+                                BR_PON_PS_HOLD_RST_CTL2, BR_PON_RESET_EN, BR_PON_RESET_EN, &en_before, &en_after);
+  snprintf(text, cap, "pshold type=%u disable=%d change=%d enable=%d ctl %02x->%02x ctl2 %02x->%02x->%02x",
+           type, disable, change, enable, ctl_before, ctl_after, dis_before, dis_after, en_after);
+  return (disable || change || enable) ? 1 : 0;
+}
+#endif
 
 // The arbiter and the SDAM cell, read only. Fills text; returns 0 when the cell can be written (version known, APID found, owned by this EE).
 int boot_reset_probe(char *text, unsigned cap) {
@@ -128,6 +218,17 @@ int boot_reset_probe(char *text, unsigned cap) {
   return writable ? 0 : 1;
 }
 
+// Persistent single-page SPMI write channel for lock-free reboot-reason clear on clean restart/shutdown.
+static volatile uint32_t *saved_sdam_chn;
+static uint8_t saved_normal_cell;
+
+static void boot_reset_clear_bootloader(void) {
+  if (!saved_sdam_chn) return;
+  saved_sdam_chn[BR_WDATA0 / 4] = saved_normal_cell;
+  saved_sdam_chn[BR_CMD / 4] = br_cmd(BR_OP_EXT_WRITEL, BR_REBOOT_CELL, 0);
+  (void)br_wait(saved_sdam_chn);
+}
+
 // Writes "bootloader" into the reboot-reason cell and verifies it, without restarting. Done once early in an unattended run, it sends every
 // later restart to fastboot: the timed one below, a watchdog bite, or a long press of the power key.
 int boot_reset_mark_bootloader(char *text, unsigned cap) {
@@ -137,7 +238,26 @@ int boot_reset_mark_bootloader(char *text, unsigned cap) {
   if (rc) {snprintf(text, cap, "mark refused: open=%d find=%d", rc, m.find); unmap_all(&m); return rc;}
   if (m.f.owner != m.a.ee) {snprintf(text, cap, "mark refused: apid %d is owned by EE %d", m.f.apid, m.f.owner); unmap_all(&m); return 5;}
   rc = br_set_bootloader(m.obs, m.chn, &m.a, m.f.apid, &before, &after);
+  if (!rc && !saved_sdam_chn) {
+    saved_normal_cell = (uint8_t)(before & ~BR_REBOOT_MASK);
+    saved_sdam_chn = (volatile uint32_t *)ml_io_map(
+        (vm_offset_t)(SpmiChnls + (uint64_t)BR_CHNL_APID_STRIDE * (uint64_t)m.f.apid), 0x1000);
+  }
   snprintf(text, cap, "mark: cell %02x -> %02x rc=%d", before, after, rc);
+  unmap_all(&m);
+  return rc ? 10 + rc : 0;
+}
+
+// Writes "normal" (0) into the reboot-reason cell and verifies it. Firmware and the bootloader leave the cell at whatever the last reset
+// requested; a stale "bootloader" value (2) sends the next power-on into fastboot instead of the boot menu, so early boot clears it.
+int boot_reset_mark_normal(char *text, unsigned cap) {
+  struct reset_maps m;
+  uint8_t before = 0xff, after = 0xff;
+  int rc = open_maps(&m, 1);
+  if (rc) {snprintf(text, cap, "normal refused: open=%d find=%d", rc, m.find); unmap_all(&m); return rc;}
+  if (m.f.owner != m.a.ee) {snprintf(text, cap, "normal refused: apid %d is owned by EE %d", m.f.apid, m.f.owner); unmap_all(&m); return 5;}
+  rc = br_set_reason(m.obs, m.chn, &m.a, m.f.apid, BR_REBOOT_NORMAL, &before, &after);
+  snprintf(text, cap, "normal: cell %02x -> %02x rc=%d", before, after, rc);
   unmap_all(&m);
   return rc ? 10 + rc : 0;
 }
