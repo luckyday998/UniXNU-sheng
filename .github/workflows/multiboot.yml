@@ -315,6 +315,7 @@ jobs:
         env:
           DEFCONFIG: ${{ inputs.page_size == '4k' && 'sheng_macos_4k_defconfig' || 'sheng_macos_defconfig' }}
           UNIXNU_DATA_GIB: ${{ inputs.data_size_gib }}
+          UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
         run: |
           ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
           ./unixnu fetch --os macos-27
