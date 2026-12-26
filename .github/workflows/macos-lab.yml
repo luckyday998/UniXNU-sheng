@@ -125,7 +125,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: luckyday998/uefi-sheng
-          ref: a83cba3ad875c9d80e4f34bd6093dcf1fa090098
+          ref: 3cf8fd5b1d28f0bdb861d26e9057a813cbdc1ae5
           path: uefi-sheng
           submodules: false
       - uses: actions/setup-python@v5
