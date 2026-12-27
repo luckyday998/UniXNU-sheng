@@ -429,8 +429,31 @@ jobs:
           """
           if 'action = "android"' not in text:
               text = text.rstrip() + "\n" + "\n".join(line.lstrip() for line in multiboot_entries.strip().splitlines()) + "\n"
+
+          # Visible, keyboard-first chooser: use a clear name for the macOS
+          # entry, move Android directly below it, and leave every existing
+          # entry and its arguments untouched. The default remains xnu.
+          text = text.replace('title = "Boot"', 'title = "macOS 27"', 1)
+          lines = text.splitlines()
+          first_entry = next(i for i, line in enumerate(lines) if line.strip() == '[[entry]]')
+          head = lines[:first_entry]
+          blocks = []
+          block = []
+          for line in lines[first_entry:]:
+              if line.strip() == '[[entry]]' and block:
+                  blocks.append('\n'.join(block))
+                  block = []
+              block.append(line)
+          if block:
+              blocks.append('\n'.join(block))
+          priority = {'xnu': 0, 'android': 1, 'install': 2, 'reset': 3, 'shutdown': 4, 'fastboot': 5}
+          def block_id(item):
+              match = re.search(r'(?m)^id\s*=\s*"([^"]+)"', item)
+              return match.group(1) if match else ''
+          blocks.sort(key=lambda item: priority.get(block_id(item), 99))
+          text = '\n'.join(['\n'.join(head)] + blocks) + '\n'
           toml_path.write_text(text, encoding='utf-8', newline='\n')
-          print("Updated ESP unixnu.toml with HyperOS and Fastboot actions")
+          print("Updated ESP unixnu.toml: visible chooser with macOS 27 then HyperOS (Android)")
           PY
 
       - name: build root storage
