@@ -19,9 +19,9 @@ jobs:
           tar -xzf /tmp/f2fs-tools.tar.gz -C /tmp
           cd /tmp/f2fs-tools-1.16.0
           ./autogen.sh
-          ./configure --disable-shared --enable-static LDFLAGS="-all-static"
-          make -C lib -j2
-          make -C mkfs -j2 mkfs.f2fs
+          ./configure --disable-shared --enable-static
+          make -C lib -j2 LDFLAGS="-all-static"
+          make -C mkfs -j2 mkfs.f2fs LDFLAGS="-all-static"
           strip mkfs/mkfs.f2fs || true
           file mkfs/mkfs.f2fs | tee /tmp/f2fs-file-type.txt
           grep -q "statically linked" /tmp/f2fs-file-type.txt
