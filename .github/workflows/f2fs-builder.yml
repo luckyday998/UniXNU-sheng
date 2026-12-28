@@ -20,7 +20,7 @@ jobs:
           cd /tmp/f2fs-tools-1.16.0
           ./autogen.sh
           ./configure --disable-shared --enable-static LDFLAGS="-static"
-          make -j2 mkfs/mkfs.f2fs
+          make -C mkfs -j2 mkfs.f2fs
           strip mkfs/mkfs.f2fs || true
           file mkfs/mkfs.f2fs
           sha256sum mkfs/mkfs.f2fs
