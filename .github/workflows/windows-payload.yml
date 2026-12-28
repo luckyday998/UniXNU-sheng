@@ -1,0 +1,114 @@
+name: windows-payload
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-winpe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      ISO_URL: https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26200.6584.250915-1905.25h2_ge_release_svc_refresh_CLIENT_CONSUMER_A64FRE_en-us.iso
+      ISO_SHA256: 32cde0071ed8086b29bb6c8c3bf17ba9e3cdf43200537434a811a9b6cc2711a1
+      SHARKY_URL: https://github.com/SharkyWoA/SharkyWoA-sheng/releases/download/v2.1.4.2/SharkyWoA-sheng-installer-v2.1.4.2.zip
+      SHARKY_SHA256: 38ac10d8ecc8b87f78e8298367fce573cf32be9ab40f5f46943315795d88a95c
+    steps:
+      - name: Checkout device fork
+        uses: actions/checkout@v4
+        with:
+          ref: variant/winpayload1
+          fetch-depth: 1
+      - name: Show initial disk space
+        run: df -h; free -h
+      - name: Free disk and install WinPE payload tools
+        run: |
+          set -euxo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          sudo apt-get update
+          sudo apt-get install -y wimtools dosfstools mtools python3-hivex zstd
+          wimlib-imagex --version
+          df -h
+      - name: Download official ISO and Sharky release
+        run: |
+          set -euxo pipefail
+          B="$RUNNER_TEMP/winbuild"
+          mkdir -p "$B/logs" "$B/small" "$B/stage"
+          cd "$B"
+          curl -L --fail --retry 8 --retry-delay 5 --retry-all-errors -o win11.iso "$ISO_URL"
+          echo "$ISO_SHA256  win11.iso" | sha256sum -c -
+          curl -L --fail --retry 8 --retry-delay 5 --retry-all-errors -o sharky.zip "$SHARKY_URL"
+          echo "$SHARKY_SHA256  sharky.zip" | sha256sum -c -
+          unzip -q sharky.zip -d "$B/sharky"
+          find "$B/sharky" -maxdepth 4 -name generate_payload.py -print
+          df -h
+      - name: Patch out both ESP format commands and generate safe WinPE payload
+        run: |
+          set -euxo pipefail
+          B="$RUNNER_TEMP/winbuild"
+          GEN=$(find "$B/sharky" -type f -path "*/installer/generate_payload.py" | head -1)
+          test -n "$GEN"
+          SHARKY_DIR=$(dirname "$(dirname "$GEN")")
+          echo "SHARKY_DIR=$SHARKY_DIR"
+          python3 scripts/windows-esp-format-guard.py "$GEN" | tee "$B/logs/safety-patch.log"
+          if grep -qi "format fs=fat" "$GEN"; then echo "UNSAFE FORMAT COMMAND STILL PRESENT"; exit 1; fi
+          # Generation only: no DISKPART/BCD commands are executed on this runner.
+          sudo -E python3 "$GEN" --action install --mode dual --win-gb 128 --esp-part 30 --stage-part 32 --win-part 29 --iso "$B/win11.iso" --non-interactive --flash-uefi no --username sheng --out "$B/out" --build-stage-img "$B/winstage.img" --stage-mb 0 > "$B/logs/build.log" 2>&1
+          echo "GENERATOR_COMPLETED" | tee -a "$B/logs/build.log"
+          test -s "$B/winstage.img"
+          cp "$B/out/WinShengPeInstall.cmd" "$B/small/WinShengPeInstall.cmd"
+          cp "$B/out/winpeshl.ini" "$B/small/winpeshl.ini"
+          cp "$B/out/unattend.xml" "$B/small/unattend.xml"
+          mkdir -p "$B/small/sources"
+          cp "$B/out/sources/boot.wim" "$B/small/sources/boot.wim"
+          if grep -qi "format fs=fat" "$B/small/WinShengPeInstall.cmd"; then echo "UNSAFE FORMAT COMMAND IN GENERATED WINPE SCRIPT"; exit 1; fi
+          grep -o -E "verify-part %UFS_DISK%:[0-9]+:[a-z-]+" "$B/small/WinShengPeInstall.cmd" | sort -u | tee "$B/logs/gpt-verify-lines.txt"
+          grep -o -E ":\(\)|[0-9]+:[a-z-]+" "$B/small/WinShengPeInstall.cmd" >/dev/null || true
+          grep -o -E "bcdboot [^\r\n]+" "$B/small/WinShengPeInstall.cmd" | head -3 | tee -a "$B/logs/gpt-verify-lines.txt"
+          cp "$B/logs/build.log" "$B/logs/safety-patch.log" "$B/logs/gpt-verify-lines.txt" "$B/small/"
+          sha256sum "$B/small/WinShengPeInstall.cmd" "$B/small/winpeshl.ini" "$B/small/unattend.xml" "$B/small/sources/boot.wim" "$B/winstage.img" > "$B/logs/SHA256SUMS"
+          cp "$B/logs/SHA256SUMS" "$B/small/"
+          cp "$B/logs/SHA256SUMS" "$B/stage/"
+          rm -f "$B/win11.iso" "$B/sharky.zip"
+          df -h
+      - name: Compress WinPE staging image
+        run: |
+          set -euxo pipefail
+          B="$RUNNER_TEMP/winbuild"
+          ls -lh "$B/winstage.img"
+          zstd -T0 -3 --no-progress -o "$B/stage/winstage.img.zst" "$B/winstage.img"
+          sha256sum "$B/stage/winstage.img.zst" > "$B/stage/winstage.img.zst.sha256"
+          rm -f "$B/winstage.img"
+          ls -lh "$B/stage"; df -h
+      - name: Upload logs (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-payload-logs
+          path: ${{ runner.temp }}/winbuild/logs
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Upload WinPE script and modified boot.wim
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: winpe-safe-core
+          path: ${{ runner.temp }}/winbuild/small
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload compressed staging image
+        uses: actions/upload-artifact@v4
+        with:
+          name: winstage-safe-zst
+          path: |
+            ${{ runner.temp }}/winbuild/stage/winstage.img.zst
+            ${{ runner.temp }}/winbuild/stage/winstage.img.zst.sha256
+            ${{ runner.temp }}/winbuild/stage/SHA256SUMS
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+      - name: Show final disk usage
+        if: always()
+        run: df -h; du -sh "$RUNNER_TEMP/winbuild" || true
