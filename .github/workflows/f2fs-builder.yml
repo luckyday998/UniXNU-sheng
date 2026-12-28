@@ -1,0 +1,32 @@
+name: Build static ARM64 f2fs formatter
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config uuid-dev libblkid-dev libselinux1-dev
+      - name: Fetch and build static mkfs.f2fs
+        run: |
+          set -euxo pipefail
+          curl -fL --retry 3 -o /tmp/f2fs-tools.tar.gz https://git.kernel.org/pub/scm/linux/kernel/git/jaegeuk/f2fs-tools.git/snapshot/f2fs-tools-1.16.0.tar.gz
+          tar -xzf /tmp/f2fs-tools.tar.gz -C /tmp
+          cd /tmp/f2fs-tools-1.16.0
+          ./autogen.sh
+          ./configure --disable-shared --enable-static LDFLAGS="-static"
+          make -j2 mkfs/mkfs.f2fs
+          strip mkfs/mkfs.f2fs || true
+          file mkfs/mkfs.f2fs
+          sha256sum mkfs/mkfs.f2fs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: f2fs-mkfs-arm64-static
+          path: /tmp/f2fs-tools-1.16.0/mkfs/mkfs.f2fs
+          if-no-files-found: warn
