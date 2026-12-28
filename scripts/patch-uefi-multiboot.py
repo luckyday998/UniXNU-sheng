@@ -7,7 +7,7 @@ from a FAT32 ESP partition on UFS and can reboot directly into HyperOS (via SPMI
 SDAM 0x7149 + pre-UEFI sheng-selector) or Fastboot (via SPMI SDAM 0x7148):
   - Installs firmware/drivers/ShengUfsBlockIoDxe into uefi-sheng
   - Maps GCC/UFS MMIO and makes FDT initrd optional in uefi-sheng MemoryMapLib.c
-  - Wires ShengBootFlag.h + action="android" and action="fastboot" into UniXNULib
+  - Wires ShengBootFlag.h + action="android", "windows" and "fastboot" into UniXNULib
   - Patches ShengUfs/RootLayout.h to prefer a dedicated partition label (default: unixnu)
 """
 from __future__ import annotations
@@ -167,7 +167,8 @@ ShengSpmiWrite8 (
 STATIC
 VOID
 ShengSetBootFlagAndReset (
-  IN BOOLEAN  ToFastboot
+  IN BOOLEAN  ToFastboot,
+  IN UINT32   Request
   )
 {
   INT32   Apid;
@@ -185,7 +186,7 @@ ShengSetBootFlagAndReset (
       unsigned  Next;
       Old = 0;
       if (ShengSpmiRead8 (Apid, (UINT8)PIANO_BOOTFLAG_OFFSET, &Old) &&
-          (piano_bootflag_apply (Old, PIANO_REQ_ONCE_ANDROID, &Next) == 0))
+          (piano_bootflag_apply (Old, Request, &Next) == 0))
       {
         (VOID)ShengSpmiWrite8 (Apid, Owner, (UINT8)PIANO_BOOTFLAG_OFFSET, (UINT8)Next);
         Back = 0xFF;
@@ -285,7 +286,7 @@ def patch_unixnu_lib(unixnu: Path) -> None:
     replace_once(
         internal_h,
         "  UniXNUActionTools\n} UNIXNU_ACTION;",
-        "  UniXNUActionTools,\n  UniXNUActionAndroid,\n  UniXNUActionFastboot\n} UNIXNU_ACTION;",
+        "  UniXNUActionTools,\n  UniXNUActionAndroid,\n  UniXNUActionWindows,\n  UniXNUActionFastboot\n} UNIXNU_ACTION;",
         "Internal.h UNIXNU_ACTION",
     )
 
@@ -301,8 +302,10 @@ def patch_unixnu_lib(unixnu: Path) -> None:
         '      Entry->Action = UniXNUActionAndroid;\n'
         '    } else if (AsciiStrCmp (Action, "fastboot") == 0) {\n'
         '      Entry->Action = UniXNUActionFastboot;\n'
+        '    } else if (AsciiStrCmp (Action, "windows") == 0) {\n'
+        '      Entry->Action = UniXNUActionWindows;\n'
         '    } else {',
-        "Config.c android/fastboot action",
+        "Config.c android/windows/fastboot action",
     )
 
     boot_c = unilib / "Boot.c"
@@ -322,13 +325,17 @@ def patch_unixnu_lib(unixnu: Path) -> None:
         '      return EFI_SUCCESS;\n'
         '    case UniXNUActionAndroid:\n'
         '      UniXNULog ("action: android (SPMI SDAM 0x7149)");\n'
-        '      ShengSetBootFlagAndReset (FALSE);\n'
+        '      ShengSetBootFlagAndReset (FALSE, PIANO_REQ_ONCE_ANDROID);\n'
+        '      break;\n'
+        '    case UniXNUActionWindows:\n'
+        '      UniXNULog ("action: windows (SDAM one-shot flag 0x7149)");\n'
+        '      ShengSetBootFlagAndReset (FALSE, PIANO_REQ_ONCE_WINDOWS);\n'
         '      break;\n'
         '    case UniXNUActionFastboot:\n'
         '      UniXNULog ("action: fastboot (SPMI SDAM 0x7148)");\n'
-        '      ShengSetBootFlagAndReset (TRUE);\n'
+        '      ShengSetBootFlagAndReset (TRUE, 0);\n'
         '      break;\n',
-        "Boot.c RunAction android/fastboot",
+        "Boot.c RunAction android/windows/fastboot",
     )
 
 

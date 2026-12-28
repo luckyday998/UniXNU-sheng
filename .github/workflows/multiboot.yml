@@ -363,6 +363,11 @@ jobs:
         run: |
           mkdir -p multiboot-uefi esp-bundle
 
+          # Host unit tests cover the Windows one-shot flag as well as macOS/Android.
+          cc -std=c11 -O2 -Wall -Wextra -Werror -I device/firmware/selector \
+            device/firmware/selector/tests/test_bootflag.c -o multiboot-uefi/test_bootflag
+          ./multiboot-uefi/test_bootflag
+
           # 1. Build bare-metal AArch64 pre-UEFI selector (zero relocations, no FP/SIMD)
           "$TOOLCHAIN_DIR/clang" --target=aarch64-none-elf -std=c11 -O2 -ffreestanding -fno-builtin \
             -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-pic -fno-pie \
@@ -384,6 +389,8 @@ jobs:
           cat multiboot-uefi/BootShim.bin "$FD_PATH" > multiboot-uefi/uefi-payload.bin
           cp "$FD_PATH" multiboot-uefi/SILICIUM_UEFI.fd
           cp device/scripts/pack-multiboot.py multiboot-uefi/pack-multiboot.py
+          cp device/firmware/windows-uefi/uefi-payload-windows-12gb.bin multiboot-uefi/windows-uefi-payload.bin
+          printf '%s  %s\n' DD0390176B0D05938ED409BF0091E513729D5519A8A35A0D7006EDFFA4969F9E multiboot-uefi/windows-uefi-payload.bin | shasum -a 256 -c -
           cp "$WORK_DIR/boot/boot-${RAM_TARGET}.img" multiboot-uefi/
           rm -f multiboot-uefi/BootShim.elf multiboot-uefi/BootShim.bin
 
@@ -404,6 +411,12 @@ jobs:
           title = "HyperOS (Android)"
           type = "action"
           action = "android"
+
+          [[entry]]
+          id = "windows"
+          title = "Windows 11 ARM64"
+          type = "action"
+          action = "windows"
 
           [[entry]]
           id = "fastboot"
@@ -430,6 +443,9 @@ jobs:
           if 'action = "android"' not in text:
               text = text.rstrip() + "\n" + "\n".join(line.lstrip() for line in multiboot_entries.strip().splitlines()) + "\n"
 
+          if 'action = "windows"' not in text:
+              text = text.rstrip() + '\n\n[[entry]]\nid = "windows"\ntitle = "Windows 11 ARM64"\ntype = "action"\naction = "windows"\n'
+
           # Visible, keyboard-first chooser: use a clear name for the macOS
           # entry, move Android directly below it, and leave every existing
           # entry and its arguments untouched. The default remains xnu.
@@ -446,7 +462,7 @@ jobs:
               block.append(line)
           if block:
               blocks.append('\n'.join(block))
-          priority = {'xnu': 0, 'android': 1, 'install': 2, 'reset': 3, 'shutdown': 4, 'fastboot': 5}
+          priority = {'xnu': 0, 'android': 1, 'windows': 2, 'install': 3, 'reset': 4, 'shutdown': 5, 'fastboot': 6}
           def block_id(item):
               match = re.search(r'(?m)^id\s*=\s*"([^"]+)"', item)
               return match.group(1) if match else ''

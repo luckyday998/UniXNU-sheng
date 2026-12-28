@@ -80,7 +80,7 @@ def read_v4_boot(data: bytes) -> dict:
     }
 
 
-def wrap_v4_selector(kernel: bytes, selector: bytes, uefi: bytes, ramdisk_size: int) -> tuple[bytes, dict]:
+def wrap_v4_selector(kernel: bytes, selector: bytes, uefi: bytes, ramdisk_size: int, windows_uefi: bytes = b"") -> tuple[bytes, dict]:
     if len(kernel) < 64 or kernel[:2] != b"MZ" or kernel[56:60] != b"ARMd":
         fail("Stock kernel is not an ARM64 Linux Image (missing MZ / ARMd)")
     code1, _, image_size, flags = struct.unpack_from("<IQQQ", kernel, 4)
@@ -116,6 +116,10 @@ def wrap_v4_selector(kernel: bytes, selector: bytes, uefi: bytes, ramdisk_size: 
     sel_off = align(image_size)
     uefi_off = align(sel_off + len(selector), 0x10000)
     end = uefi_off + len(uefi)
+    windows_uefi_off = 0
+    if windows_uefi:
+        windows_uefi_off = align(end, 0x10000)
+        end = windows_uefi_off + len(windows_uefi)
     total = align(end)
     if sel_off - 4 >= BRANCH_RANGE:
         fail(f"Selector offset {sel_off:#x} exceeds +/-128 MiB ARM64 B branch range")
@@ -124,10 +128,14 @@ def wrap_v4_selector(kernel: bytes, selector: bytes, uefi: bytes, ramdisk_size: 
     if PAGE + total + align(ramdisk_size) > UNSIGNED_LIMIT:
         fail("Combined boot image exceeds 95 MiB unsigned partition ceiling")
 
-    out = bytearray(end)
+    out = bytearray(total)
     out[: len(kernel)] = kernel
     out[sel_off : sel_off + len(selector)] = selector
-    out[uefi_off:end] = uefi
+    out[uefi_off : uefi_off + len(uefi)] = uefi
+    if windows_uefi:
+        # struct piano_meta.win_uefi_offset / win_uefi_size.  The selector jumps
+        # here only for PIANO_TARGET_WINDOWS; plain macOS boots never touch it.
+        out[windows_uefi_off:end] = windows_uefi
     struct.pack_into(
         "<QIIQQQQQQ",
         out,
@@ -139,8 +147,8 @@ def wrap_v4_selector(kernel: bytes, selector: bytes, uefi: bytes, ramdisk_size: 
         uefi_off,
         len(uefi),
         len(kernel),
-        0,
-        0,
+        windows_uefi_off,
+        len(windows_uefi),
     )
     struct.pack_into("<I", out, 4, 0x14000000 | ((sel_off - 4) // 4))
     struct.pack_into("<Q", out, 16, total)
@@ -151,10 +159,14 @@ def wrap_v4_selector(kernel: bytes, selector: bytes, uefi: bytes, ramdisk_size: 
     if bytes(check) != kernel:
         fail("Internal error: stock kernel round-trip recovery check failed")
 
-    return bytes(out), {
+    # Match the original packer's exact byte layout: the final alignment padding
+    # is appended by pack_multiboot_image after the v4 header is finalized.
+    return bytes(out[:end]), {
         "selector_offset": sel_off,
         "uefi_offset": uefi_off,
         "uefi_size": len(uefi),
+        "windows_uefi_offset": windows_uefi_off,
+        "windows_uefi_size": len(windows_uefi),
         "image_size_old": image_size,
         "image_size_new": total,
         "kernel_size_old": len(kernel),
@@ -162,10 +174,10 @@ def wrap_v4_selector(kernel: bytes, selector: bytes, uefi: bytes, ramdisk_size: 
     }
 
 
-def pack_multiboot_image(stock_boot: bytes, selector: bytes, uefi_payload: bytes) -> tuple[bytes, dict]:
+def pack_multiboot_image(stock_boot: bytes, selector: bytes, uefi_payload: bytes, windows_uefi_payload: bytes = b"") -> tuple[bytes, dict]:
     orig_sz = avb_orig_size(stock_boot)
     boot = read_v4_boot(stock_boot[:orig_sz])
-    wrapped_k, lay = wrap_v4_selector(boot["kernel"], selector, uefi_payload, boot["ramdisk_size"])
+    wrapped_k, lay = wrap_v4_selector(boot["kernel"], selector, uefi_payload, boot["ramdisk_size"], windows_uefi_payload)
     h = bytearray(boot["header"])
     struct.pack_into("<I", h, 8, len(wrapped_k))
     struct.pack_into("<I", h, 1580, 0)
@@ -199,7 +211,7 @@ def verify_multiboot_image(combined: bytes) -> dict:
         fail("Combined kernel missing PIANO-UEFI-SEL1 metadata")
     if k[m + 80 : m + 96] != SEL_TAG:
         fail("Combined kernel selector tag mismatch")
-    sel_off, orig_code1, _, orig_img_sz, uefi_off, uefi_sz, k_orig_sz, _, _ = struct.unpack_from(
+    sel_off, orig_code1, _, orig_img_sz, uefi_off, uefi_sz, k_orig_sz, windows_uefi_off, windows_uefi_sz = struct.unpack_from(
         "<QIIQQQQQQ", k, m + 16
     )
     expected_branch = 0x14000000 | ((sel_off - 4) // 4)
@@ -207,11 +219,21 @@ def verify_multiboot_image(combined: bytes) -> dict:
         fail(f"Branch instruction mismatch: got {branch_insn:#x}, expected {expected_branch:#x}")
     if uefi_off + uefi_sz > len(k) or k_orig_sz > sel_off:
         fail("Metadata offsets out of bounds")
+    if (windows_uefi_off == 0) != (windows_uefi_sz == 0):
+        fail("Windows UEFI metadata must have both offset and size or neither")
+    if windows_uefi_off:
+        if windows_uefi_off % 0x10000 or windows_uefi_off < align(uefi_off + uefi_sz, 0x10000) or windows_uefi_off + windows_uefi_sz > len(k):
+            fail("Windows UEFI payload metadata offsets out of bounds or misaligned")
+    else:
+        # Kept for compatibility with existing one-payload images: their reserved fields are zero.
+        windows_uefi_sz = 0
     return {
         "total_bytes": len(combined),
         "selector_offset": sel_off,
         "uefi_offset": uefi_off,
         "uefi_size": uefi_sz,
+        "windows_uefi_offset": windows_uefi_off,
+        "windows_uefi_size": windows_uefi_sz,
         "orig_kernel_size": k_orig_sz,
         "orig_image_size": orig_img_sz,
         "wrapped_image_size": image_size,
@@ -252,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pack.add_argument("--stock-boot", type=Path, required=True, help="Stock HyperOS v4 boot.img")
     p_pack.add_argument("--selector", type=Path, required=True, help="Compiled selector.bin")
     p_pack.add_argument("--uefi", type=Path, required=True, help="BootShim + SILICIUM_UEFI.fd combined binary")
+    p_pack.add_argument("--windows-uefi", type=Path, help="Optional second BootShim + Sharky UEFI payload for Windows")
     p_pack.add_argument("-o", "--output", type=Path, required=True, help="Output multiboot boot_a.img")
 
     p_ver = sub.add_parser("verify", help="Verify a packed multiboot boot_a.img")
@@ -267,6 +290,7 @@ def main(argv: list[str] | None = None) -> int:
             args.stock_boot.read_bytes(),
             args.selector.read_bytes(),
             args.uefi.read_bytes(),
+            args.windows_uefi.read_bytes() if args.windows_uefi else b"",
         )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_bytes(combined)

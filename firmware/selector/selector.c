@@ -3,8 +3,8 @@
  * piano's pre-UEFI OS selector (T-16 UEFI OS switch). It sits after the stock kernel's memory footprint in the combined boot_a;
  * pack-selector.py redirects the kernel's second instruction (its branch to primary_entry) here. ABL's state arrives untouched:
  * x0 = FDT, x1..x3 = 0, MMU and D-cache off, EL1. The selector saves x0..x3, sp and DAIF, decides (bootflag.h piano_select), and
- * restores everything before it branches to the stock kernel's primary_entry or to the UEFI payload (BootShim + FD, started like
- * a Linux Image). Nothing in the kernel image is written at run time.
+ * restores everything before it branches to the stock kernel's primary_entry or to one of the UEFI payloads (BootShim + FD,
+ * started like a Linux Image). Nothing in the kernel image is written at run time.
  *
  * The entry/metadata contract and the packer layout follow piano-uefi's selector (BSD-2-Clause-Patent, NOTICE.md); the key,
  * SDAM and arbiter code is ours, from package/PianoInput/Buttons.h, package/PianoPower/SpmiObserver.h, package/include/PianoSpmi.h
@@ -41,9 +41,13 @@ __asm__(
 	"	mov	x0, x19\n"
 	"	mov	x1, x26\n"
 	"	mov	x2, x25\n"
-	"	bl	piano_sel_main\n"	/* 0 = stock kernel, 1 = UEFI payload */
+	"	bl	piano_sel_main\n"	/* 0 = stock kernel, 1 = UniXNU UEFI, 2 = Windows UEFI */
 	"	cbz	w0, 1f\n"
 	"	ldr	x9, [x26, #40]\n"	/* uefi_offset from the kernel base */
+	"	cmp	w0, #2\n"
+	"	b.ne	4f\n"
+	"	ldr	x9, [x26, #64]\n"	/* win_uefi_offset from the kernel base */
+	"4:\n"
 	"	add	x9, x25, x9\n"
 	"	b	2f\n"
 	"1:	ldr	w8, [x26, #24]\n"	/* the original code1: b primary_entry */
@@ -69,8 +73,8 @@ __asm__(
 	"	.quad	0\n"			/* 40: uefi_offset, 0 if none */
 	"	.quad	0\n"			/* 48: uefi_size */
 	"	.quad	0\n"			/* 56: original kernel file size */
-	"	.quad	0\n"			/* 64: esp_offset (unused, 0) */
-	"	.quad	0\n"			/* 72: esp_size (unused, 0) */
+	"	.quad	0\n"			/* 64: win_uefi_offset, 0 if none */
+	"	.quad	0\n"			/* 72: win_uefi_size */
 	"	.ascii	\"PIANO-SW-SEL-V1\\0\"\n"	/* 80: our version tag (pack-selector.py checks it) */
 	"want_rec:	.asciz	\"bootmonitor.bootmode=recovery\"\n"
 	"want_cg:	.asciz	\"bootmonitor.bootmode=poweroff_cg\"\n"
@@ -85,7 +89,7 @@ struct piano_meta {
 	u64 selector_offset;
 	u32 code1, image_size_lo;
 	u64 image_size, uefi_offset, uefi_size;
-	u64 kernel_size, esp_offset, esp_size;
+	u64 kernel_size, win_uefi_offset, win_uefi_size;
 };
 
 /* ---- MMIO, timer ------------------------------------------------------------------------------------------------------- */
@@ -271,7 +275,7 @@ static void fb_clean(void)
 /* static + used: a local symbol in .text, so the entry's bl to it needs no relocation. */
 static __attribute__((used)) int piano_sel_main(void *fdt, const struct piano_meta *meta, u64 base)
 {
-	struct piano_sel_in in = { 0, 0, 0, 0, 0, 0, 0 };
+	struct piano_sel_in in = { 0 };
 	struct piano_sel_out o;
 	struct apid sdam = { -1, 0 }, pon = { -1, 0 }, gpio = { -1, 0 };
 	u8 v = 0, back = 0xFF;
@@ -283,6 +287,7 @@ static __attribute__((used)) int piano_sel_main(void *fdt, const struct piano_me
 		in.bootmode_stock = piano_fdt_has_bootarg(fdt, PIANO_FDT_MAX, want_rec, sizeof(want_rec) - 1) ||
 			piano_fdt_has_bootarg(fdt, PIANO_FDT_MAX, want_cg, sizeof(want_cg) - 1);
 		in.have_uefi = meta->uefi_offset != 0 && meta->uefi_size != 0;
+		in.have_windows = meta->win_uefi_offset != 0 && meta->win_uefi_size != 0;
 	}
 	if (in.can_run && !in.bootmode_stock && in.have_uefi && spmi_ok()) {
 		pon = spmi_find(0x013);
@@ -309,5 +314,7 @@ static __attribute__((used)) int piano_sel_main(void *fdt, const struct piano_me
 		fb_clean();
 		return 1;
 	}
+	if (o.target == PIANO_TARGET_WINDOWS)
+		return 2;
 	return 0;
 }

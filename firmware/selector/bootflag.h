@@ -7,7 +7,8 @@
  * until the read-only survey shows it reads 0x00 across boots (see docs/TRIBOOT-ARCHITECTURE.md).
  *
  *   0x00              never written (the survey baseline): default macOS, no one-shot
- *   0xA0 | bits       ours: bit 0 ONCE_ANDROID, bit 1 ONCE_MACOS, bit 2 DEFAULT_ANDROID, bit 3 must be 0, and at most one ONCE bit
+ *   0xA0 | bits       ours: bit 0 ONCE_ANDROID, bit 1 ONCE_MACOS, bits 1:0 = 3 ONCE_WINDOWS,
+ *                     bit 2 DEFAULT_ANDROID, bit 3 must be 0
  *   anything else     not ours: never written by any of our writers; the selector boots macOS
  *
  * A writer only writes over 0x00 or one of our values. The selector consumes a ONCE bit (clears it, reads it back) before it jumps;
@@ -22,6 +23,7 @@
 #define PIANO_BOOTFLAG_MAGIC_MASK	0xF8u	/* magic nibble + reserved bit 3 */
 #define PIANO_BOOTFLAG_ONCE_ANDROID	0x01u
 #define PIANO_BOOTFLAG_ONCE_MACOS	0x02u
+#define PIANO_BOOTFLAG_ONCE_WINDOWS	0x03u	/* both bits together: reusable because old writers never wrote 0x03 */
 #define PIANO_BOOTFLAG_DEFAULT_ANDROID	0x04u
 #define PIANO_BOOTFLAG_ONCE_MASK	0x03u
 
@@ -30,7 +32,8 @@ enum piano_target {
 	PIANO_TARGET_STOCK = 0,		/* the stock kernel, ABL's own path (recovery, off-mode charging, no UEFI payload, guards) */
 	PIANO_TARGET_ANDROID = 1,	/* the stock kernel because the flag or the key asked for Android */
 	PIANO_TARGET_MACOS = 2,		/* the UEFI payload (our FD), which boots macOS from the ESP */
-	PIANO_TARGET_FASTBOOT = 3	/* restart reason bootloader + PSCI reset: ABL fastboot */
+	PIANO_TARGET_FASTBOOT = 3,	/* restart reason bootloader + PSCI reset: ABL fastboot */
+	PIANO_TARGET_WINDOWS = 4	/* our UEFI image followed by the second (Windows) UEFI payload */
 };
 
 /* 1 when the byte is ours (or the 0x00 baseline), 0 when another writer owns it. */
@@ -40,7 +43,7 @@ static inline int piano_bootflag_ours(unsigned v)
 		return 1;
 	if ((v & PIANO_BOOTFLAG_MAGIC_MASK) != PIANO_BOOTFLAG_MAGIC)
 		return 0;
-	return (v & PIANO_BOOTFLAG_ONCE_MASK) != PIANO_BOOTFLAG_ONCE_MASK;
+	return 1;
 }
 
 /* The stored form of a set of bits: 0x00 when nothing is set. */
@@ -62,7 +65,8 @@ enum piano_bootflag_req {
 	PIANO_REQ_ONCE_CLEAR = 3,	/* drop a pending one-shot */
 	PIANO_REQ_DEFAULT_ANDROID = 4,	/* persistent default Android */
 	PIANO_REQ_DEFAULT_MACOS = 5,	/* persistent default macOS (the factory state) */
-	PIANO_REQ_RESET = 6		/* everything back to 0x00 */
+	PIANO_REQ_RESET = 6,		/* everything back to 0x00 */
+	PIANO_REQ_ONCE_WINDOWS = 7	/* next boot the Windows UEFI payload */
 };
 
 /*
@@ -82,6 +86,9 @@ static inline int piano_bootflag_apply(unsigned old, int req, unsigned *out)
 		break;
 	case PIANO_REQ_ONCE_MACOS:
 		bits = (bits & ~PIANO_BOOTFLAG_ONCE_MASK) | PIANO_BOOTFLAG_ONCE_MACOS;
+		break;
+	case PIANO_REQ_ONCE_WINDOWS:
+		bits = (bits & ~PIANO_BOOTFLAG_ONCE_MASK) | PIANO_BOOTFLAG_ONCE_WINDOWS;
 		break;
 	case PIANO_REQ_ONCE_CLEAR:
 		bits &= ~PIANO_BOOTFLAG_ONCE_MASK;
@@ -111,6 +118,7 @@ struct piano_sel_in {
 	int key_up;		/* vol-up held (debounced) */
 	int flag_ok;		/* the flag byte was read */
 	unsigned flag;		/* its value */
+	int have_windows;	/* the image carries the second (Windows) UEFI payload */
 };
 
 /* The decision. *write_flag = 1 with *new_flag when the selector must consume a one-shot before it jumps. */
@@ -133,7 +141,7 @@ static inline struct piano_sel_out piano_select(const struct piano_sel_in *in)
 {
 	struct piano_sel_out o;
 	unsigned v = in->flag;
-	int android;
+	enum piano_target choice;
 
 	o.target = PIANO_TARGET_MACOS;
 	o.write_flag = 0;
@@ -152,15 +160,23 @@ static inline struct piano_sel_out piano_select(const struct piano_sel_in *in)
 		o.target = in->key_up ? PIANO_TARGET_ANDROID : PIANO_TARGET_MACOS;
 		return o;
 	}
-	if (v & PIANO_BOOTFLAG_ONCE_ANDROID)
-		android = 1;
-	else if (v & PIANO_BOOTFLAG_ONCE_MACOS)
-		android = 0;
-	else
-		android = (v & PIANO_BOOTFLAG_DEFAULT_ANDROID) != 0;
-	if (in->key_up)
-		android = !android;
-	o.target = android ? PIANO_TARGET_ANDROID : PIANO_TARGET_MACOS;
+	if ((v & PIANO_BOOTFLAG_ONCE_MASK) == PIANO_BOOTFLAG_ONCE_WINDOWS) {
+		choice = in->have_windows ? PIANO_TARGET_WINDOWS : PIANO_TARGET_MACOS;
+		/* Volume-up does not cancel an explicit Windows one-shot. */
+	} else {
+		int android;
+
+		if (v & PIANO_BOOTFLAG_ONCE_ANDROID)
+			android = 1;
+		else if (v & PIANO_BOOTFLAG_ONCE_MACOS)
+			android = 0;
+		else
+			android = (v & PIANO_BOOTFLAG_DEFAULT_ANDROID) != 0;
+		if (in->key_up)
+			android = !android;
+		choice = android ? PIANO_TARGET_ANDROID : PIANO_TARGET_MACOS;
+	}
+	o.target = choice;
 	if (v && (v & PIANO_BOOTFLAG_ONCE_MASK)) {
 		o.write_flag = 1;
 		o.new_flag = piano_bootflag_encode(v & PIANO_BOOTFLAG_DEFAULT_ANDROID);
