@@ -1,0 +1,26 @@
+name: DP host checks (temporary backport validation)
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch/commit to test
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  host-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Compiler availability
+        run: command -v cc c++ clang++ python3
+      - name: DP host checks
+        run: python3 scripts/check-sheng-dp-host.py
+      - name: DP pipe host checks
+        run: python3 scripts/check-sheng-dp-pipe-host.py
+      - name: GPU power host checks
+        run: python3 scripts/check-gpu-power-host.py
