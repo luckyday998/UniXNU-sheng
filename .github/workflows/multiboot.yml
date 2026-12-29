@@ -292,7 +292,7 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
           key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os }}-${{ inputs.page_size }}-multiboot-${{ inputs.data_size_gib }}g
 
-      - name: Restore installed Data seed
+      - name: Restore installed EAD4 Data seed
         if: inputs.os == 'macos'
         env:
           WORK_DIR: ${{ steps.refs.outputs.work_dir }}
@@ -301,15 +301,15 @@ jobs:
           python3 - <<'PY'
           import gzip, hashlib, os
           from pathlib import Path
-          encrypted=Path('device/.github/runtime-data-9259.enc').read_bytes()
-          key=hashlib.pbkdf2_hmac('sha256',os.environ['UNIXNU_LAB_PASSWORD'].encode(),b'unixnu-sheng-owner-data-92594618-v1',100000,dklen=32)
+          encrypted=Path('device/.github/runtime-data-ead4.enc').read_bytes()
+          key=hashlib.pbkdf2_hmac('sha256',os.environ['UNIXNU_LAB_PASSWORD'].encode(),b'unixnu-sheng-owner-data-ead40145-v1',100000,dklen=32)
           plain=bytearray()
           for counter in range((len(encrypted)+31)//32):
               block=hashlib.sha256(key+counter.to_bytes(8,'little')).digest()
               plain.extend(a^b for a,b in zip(encrypted[counter*32:(counter+1)*32],block))
           data=gzip.decompress(bytes(plain))
           digest=hashlib.sha256(data).hexdigest()
-          expected='0a4916c4428c6719a2a986df0b7abbee9e681cbfb48986cf0dff635b5062dce9'
+          expected='e72a8788ee37aa6be34037ae82efbaea88d19f1104fbef797233fb42cc4f4d61'
           if digest != expected:
               raise SystemExit('restored Data seed sha256 mismatch: '+digest)
           dst=Path(os.environ['WORK_DIR'])/'runtime/data.dbr'
