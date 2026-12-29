@@ -1,0 +1,20 @@
+name: dp332 host tests
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: luckyday998/UniXNU-sheng
+          ref: variant/dp332-8
+      - name: Run DP and external-registration host checks under ASan/UBSan
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check-sheng-dp-host.py | tee /tmp/dp332-host.log
+          echo HOST_CHECKS_OK
