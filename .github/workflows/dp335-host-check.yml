@@ -18,6 +18,11 @@ jobs:
           ref: ${{ inputs.ref }}
       - name: Compiler availability
         run: command -v cc c++ clang++ python3
+      - name: Stage core header for GPU power test
+        run: |
+          mkdir -p ../UniXNU/drivers/Adreno740
+          curl -fsSL https://raw.githubusercontent.com/luckyday998/UniXNU/variant/menu1/drivers/Adreno740/NativeAdrenoPwrupRegs.h -o ../UniXNU/drivers/Adreno740/NativeAdrenoPwrupRegs.h
+          test -s ../UniXNU/drivers/Adreno740/NativeAdrenoPwrupRegs.h
       - name: DP host checks
         run: python3 scripts/check-sheng-dp-host.py
       - name: DP pipe host checks
